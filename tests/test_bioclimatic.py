@@ -99,3 +99,23 @@ def test_costanera_avoids_wind_and_sun_exposed_river_edge():
     streets = [s.street for s in res.segments]
     assert any("Sauces" in s for s in streets)
     assert not any("Abierto Río de la Plata" in s for s in streets)
+
+
+def test_free_gps_loop_waypoints_for_arbitrary_caba_origin():
+    from app.services.osm_foot_router import _build_loop_waypoints, _select_best_anchor
+
+    # 1. Usuario saliendo desde Parque Centenario -> genera anillo circular de 6 puntos cerrando en origen
+    anchor_c, dist_c = _select_best_anchor(-34.6064, -58.4357, 4.0, False, False, False)
+    assert anchor_c is not None and "Centenario" in anchor_c.name
+    ring = _build_loop_waypoints(-34.6064, -58.4357, 350.0, anchor_c, dist_c)
+    assert len(ring) == 6
+    assert ring[0] == ring[-1] == (-34.6064, -58.4357)
+
+    # 2. Usuario saliendo desde un punto libre en Belgrano (Av. Cabildo y Juramento)
+    belgrano_lat, belgrano_lon = -34.5618, -58.4563
+    anchor_b, dist_b = _select_best_anchor(belgrano_lat, belgrano_lon, 6.0, True, False, False)
+    assert anchor_b is not None
+    loop_b = _build_loop_waypoints(belgrano_lat, belgrano_lon, 850.0, anchor_b, dist_b)
+    assert loop_b[0] == loop_b[-1] == (belgrano_lat, belgrano_lon)
+    assert len(loop_b) >= 5
+

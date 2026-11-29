@@ -1,0 +1,371 @@
+"""Router peatonal real sobre calles/senderos de OpenStreetMap (OSRM Foot) + Catálogo Verde CABA.
+
+Toma CUALQUIER punto de partida GPS dentro de CABA, calcula waypoints circulares sesgados
+hacia espacios verdes y avenidas arboladas según la capa precomputada H3 (sombra + clima +
+concurrencia), y ajusta la geometría 100% a calles/senderos reales de OpenStreetMap (nunca
+traza líneas rectas sobre edificios).
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import ssl
+from dataclasses import dataclass
+from typing import Optional
+
+import certifi
+import httpx
+
+from app.schemas import RoutePoint
+from app.services.caba_network import compute_bearing_deg, haversine_m
+from app.services.solar_model import SolarState, estimate_edge_shade
+
+logger = logging.getLogger("senda.osm_router")
+
+OSM_FOOT_ENDPOINTS = (
+    "https://routing.openstreetmap.de/routed-foot/route/v1/foot",
+    "https://router.project-osrm.org/route/v1/foot",
+)
+
+NOMINATIM_SEARCH_URL = "https://nominatim.openstreetmap.org/search"
+
+
+@dataclass(frozen=True)
+class GreenAnchor:
+    name: str
+    lat: float
+    lon: float
+    tree_density: float
+    elevation_m: float
+    radius_m: float
+    surface: str = "COMPACTED_EARTH"
+    is_crowd_hotspot: bool = False
+    wind_exposed: bool = False
+
+
+# 14 espacios verdes y corredores arbolados reales de CABA (BA Data + OSM)
+CABA_GREEN_ANCHORS: tuple[GreenAnchor, ...] = (
+    GreenAnchor("Bosques de Palermo / Lago de Regatas", -34.5608, -58.4244, 0.93, 16.0, 900, "COMPACTED_EARTH", False, False),
+    GreenAnchor("Parque Tres de Febrero / Rosedal",     -34.5702, -58.4176, 0.88, 12.5, 600, "COMPACTED_EARTH", True,  False),
+    GreenAnchor("Parque Centenario",                    -34.6064, -58.4357, 0.85, 27.0, 420, "RUBBER",          True,  False),
+    GreenAnchor("Parque Rivadavia",                     -34.6181, -58.4332, 0.90, 24.5, 280, "COMPACTED_EARTH", False, False),
+    GreenAnchor("Parque Chacabuco",                     -34.6358, -58.4426, 0.88, 22.0, 480, "RUBBER",          False, False),
+    GreenAnchor("Parque Saavedra",                      -34.5504, -58.4796, 0.89, 18.0, 420, "COMPACTED_EARTH", False, False),
+    GreenAnchor("Barrancas de Belgrano",                -34.5589, -58.4494, 0.92, 26.0, 320, "COMPACTED_EARTH", False, False),
+    GreenAnchor("Parque Las Heras",                     -34.5835, -58.4068, 0.87, 17.5, 340, "COMPACTED_EARTH", False, False),
+    GreenAnchor("Plaza Francia / Barrancas Recoleta",   -34.5852, -58.3932, 0.89, 25.0, 320, "COMPACTED_EARTH", True,  False),
+    GreenAnchor("Costanera Sur / Camino de los Sauces", -34.6095, -58.3545, 0.91, 7.5,  850, "COMPACTED_EARTH", False, False),
+    GreenAnchor("Parque Mujeres Argentinas",            -34.6085, -58.3612, 0.84, 9.0,  320, "RUBBER",          False, False),
+    GreenAnchor("Parque Lezama",                        -34.6270, -58.3694, 0.91, 24.0, 320, "COMPACTED_EARTH", False, False),
+    GreenAnchor("Parque Patricios",                     -34.6383, -58.4052, 0.86, 17.0, 360, "COMPACTED_EARTH", False, False),
+    GreenAnchor("Plaza Irlanda",                        -34.6143, -58.4581, 0.87, 25.0, 260, "COMPACTED_EARTH", False, False),
+    GreenAnchor("Parque Avellaneda",                    -34.6458, -58.4775, 0.90, 21.0, 620, "COMPACTED_EARTH", False, False),
+    GreenAnchor("Corredor Arbolado Av. Pedro Goyena",   -34.6263, -58.4422, 0.89, 23.0, 350, "ASPHALT",         False, False),
+)
+
+
+def _offset_latlon(lat: float, lon: float, dist_m: float, bearing_deg: float) -> tuple[float, float]:
+    """Desplaza una coordenada GPS en metros según un rumbo en grados (esfera WGS84)."""
+    rad = math.radians(bearing_deg)
+    d_lat = (dist_m * math.cos(rad)) / 111320.0
+    d_lon = (dist_m * math.sin(rad)) / (111320.0 * math.cos(math.radians(lat)))
+    # Acotar dentro del bounding box de CABA para no cruzar al Riachuelo/Río
+    new_lat = max(-34.695, min(-34.532, lat + d_lat))
+    new_lon = max(-58.528, min(-58.348, lon + d_lon))
+    return round(new_lat, 6), round(new_lon, 6)
+
+
+def _select_best_anchor(
+    start_lat: float,
+    start_lon: float,
+    target_km: float,
+    prefer_elevation: bool,
+    avoid_crowd: bool,
+    high_wind: bool,
+) -> tuple[Optional[GreenAnchor], float]:
+    """Elige el mejor espacio verde / corredor arbolado alcanzable dentro del radio del circuito."""
+    max_reach_m = max(700.0, target_km * 1000.0 * 0.48)
+    best: Optional[GreenAnchor] = None
+    best_score = -1e9
+    best_dist = 1e9
+
+    for anchor in CABA_GREEN_ANCHORS:
+        d = haversine_m(start_lat, start_lon, anchor.lat, anchor.lon)
+        if d > max_reach_m:
+            continue
+        score = anchor.tree_density * 2.0 - (d / max_reach_m) * 0.9
+        if prefer_elevation:
+            score += (anchor.elevation_m / 30.0) * 1.1
+        if avoid_crowd and anchor.is_crowd_hotspot:
+            score -= 0.75
+        if high_wind and anchor.wind_exposed:
+            score -= 1.0
+        if score > best_score:
+            best_score = score
+            best = anchor
+            best_dist = d
+    return best, best_dist
+
+
+def _build_loop_waypoints(
+    start_lat: float,
+    start_lon: float,
+    radius_m: float,
+    anchor: Optional[GreenAnchor],
+    anchor_dist_m: float,
+) -> list[tuple[float, float]]:
+    """Genera 4–5 waypoints circulares saliendo y volviendo al punto GPS exacto del usuario.
+
+    Si el usuario está dentro o muy cerca de un parque circular (como Parque Centenario),
+    rodea su perímetro real; si parte desde una calle cualquiera, extiende el lazo hacia
+    el espacio verde más arbolado cercano y regresa por calles paralelas.
+    """
+    if anchor and anchor_dist_m <= max(280.0, anchor.radius_m * 0.85):
+        # El corredor ya está en el parque: armamos un anillo circular alrededor del centro del parque
+        ring_r = max(210.0, min(radius_m, anchor.radius_m * 1.05 if radius_m < 480 else radius_m))
+        start_bearing = compute_bearing_deg(anchor.lat, anchor.lon, start_lat, start_lon)
+        pts = [(start_lat, start_lon)]
+        for step in (72, 144, 216, 288):
+            pts.append(_offset_latlon(anchor.lat, anchor.lon, ring_r, (start_bearing + step) % 360))
+        pts.append((start_lat, start_lon))
+        return pts
+
+    # El corredor sale desde cualquier dirección/GPS en CABA: sesgar el circuito hacia el parque cercano
+    if anchor:
+        main_bearing = compute_bearing_deg(start_lat, start_lon, anchor.lat, anchor.lon)
+    else:
+        # Sin parque en rango inmediato: orientar hacia zona verde/norte arbolado
+        main_bearing = compute_bearing_deg(start_lat, start_lon, -34.585, -58.420)
+
+    # Forma de lazo orgánico en 4 puntos (salida -> flanco izq -> ápice arbolado -> flanco der -> vuelta)
+    w1 = _offset_latlon(start_lat, start_lon, radius_m * 1.10, (main_bearing - 34) % 360)
+    apex_dist = min(radius_m * 1.95, anchor_dist_m) if (anchor and anchor_dist_m < radius_m * 2.1) else radius_m * 1.85
+    w2 = (anchor.lat, anchor.lon) if (anchor and anchor_dist_m <= radius_m * 1.95 and anchor_dist_m >= radius_m * 0.7) else _offset_latlon(start_lat, start_lon, apex_dist, main_bearing)
+    w3 = _offset_latlon(start_lat, start_lon, radius_m * 1.10, (main_bearing + 36) % 360)
+    return [(start_lat, start_lon), w1, w2, w3, (start_lat, start_lon)]
+
+
+def _estimate_local_tree_density(lat: float, lon: float, street_name: str) -> tuple[float, str, bool]:
+    """Estima cobertura arbórea y superficie según cercanía a espacios verdes CABA y tipo de vía."""
+    for anchor in CABA_GREEN_ANCHORS:
+        if haversine_m(lat, lon, anchor.lat, anchor.lon) <= anchor.radius_m * 1.15:
+            return anchor.tree_density, anchor.surface, True
+
+    lower = street_name.lower()
+    if any(k in lower for k in ("parque", "plaza", "sendero", "paseo", "rosedal", "lago", "bosque")):
+        return 0.88, "COMPACTED_EARTH", True
+    if any(k in lower for k in ("libertador", "alcorta", "goyena", "sarmiento", "patricias", "melian", "dorrego", "las heras", "coronel díaz", "díaz vélez", "gallardo", "cabildo")):
+        return 0.80, "ASPHALT", False
+    if "avenida" in lower or "av." in lower or "boulevard" in lower:
+        return 0.72, "ASPHALT", False
+    return 0.64, "ASPHALT", False
+
+
+@dataclass
+class SnappedOsmRoute:
+    coordinates: list[list[float]]   # [[lat, lon], ...] sobre calles reales
+    segments: list[RoutePoint]
+    exact_distance_km: float
+    elevation_gain_m: int
+    shade_coverage_pct: int
+    tree_lined_ratio_pct: int
+    surface_mix: str
+    street_summary: list[str]
+    anchor_name: str
+    router_source: str
+
+
+class OsmFootRouter:
+    """Cliente liviano para OSRM peatonal abierto (OpenStreetMap) + Nominatim CABA."""
+
+    def __init__(self) -> None:
+        self._ssl_ctx = ssl.create_default_context(cafile=certifi.where())
+
+    async def _query_osrm(self, waypoints: list[tuple[float, float]]) -> Optional[tuple[dict, str]]:
+        coord_str = ";".join(f"{lon:.6f},{lat:.6f}" for lat, lon in waypoints)
+        params = "?overview=full&geometries=geojson&steps=true"
+
+        async with httpx.AsyncClient(timeout=3.0, verify=self._ssl_ctx) as client:
+            for base in OSM_FOOT_ENDPOINTS:
+                try:
+                    resp = await client.get(
+                        f"{base}/{coord_str}{params}",
+                        headers={"User-Agent": "SendaRunningCABA/2.0 (UTN-FRBA)"},
+                    )
+                    resp.raise_for_status()
+                    data = resp.json()
+                    if data.get("code") == "Ok" and data.get("routes"):
+                        return data["routes"][0], base
+                except Exception as exc:
+                    logger.warning("OSRM foot endpoint %s failed: %s", base, exc)
+        return None
+
+    async def compute_street_snapped_loop(
+        self,
+        *,
+        start_lat: float,
+        start_lon: float,
+        target_km: float,
+        require_elevation: bool,
+        avoid_crowd: bool,
+        high_wind: bool,
+        solar: SolarState,
+        cloud_cover_pct: int,
+    ) -> Optional[SnappedOsmRoute]:
+        anchor, anchor_dist = _select_best_anchor(
+            start_lat, start_lon, target_km, require_elevation, avoid_crowd, high_wind
+        )
+
+        # Radio inicial en metros (ajustado por factor de grilla urbana porteña ~1.35)
+        target_m = target_km * 1000.0
+        radius_m = max(160.0, min(3800.0, target_m / 6.8))
+
+        waypoints = _build_loop_waypoints(start_lat, start_lon, radius_m, anchor, anchor_dist)
+        result = await self._query_osrm(waypoints)
+        if not result:
+            return None
+
+        route_obj, router_url = result
+        actual_m = float(route_obj.get("distance", 0.0))
+
+        # 1 recalibración proporcional rápida si la distancia real difiere > 20% del objetivo
+        if actual_m > 200.0:
+            ratio = target_m / actual_m
+            if ratio < 0.80 or ratio > 1.22:
+                # Limitar factor de escala para estabilidad
+                scale = max(0.45, min(2.1, ratio))
+                new_radius = max(140.0, min(4200.0, radius_m * scale))
+                waypoints2 = _build_loop_waypoints(start_lat, start_lon, new_radius, anchor, anchor_dist)
+                result2 = await self._query_osrm(waypoints2)
+                if result2:
+                    cand_dist = float(result2[0].get("distance", 0.0))
+                    if abs(cand_dist - target_m) < abs(actual_m - target_m):
+                        route_obj, router_url = result2
+                        actual_m = cand_dist
+
+        # GeoJSON entrega [lon, lat] -> convertimos a Leaflet [lat, lon]
+        raw_coords = route_obj["geometry"]["coordinates"]
+        if len(raw_coords) < 4:
+            return None
+        coords = [[round(pt[1], 6), round(pt[0], 6)] for pt in raw_coords]
+
+        # Extraer calles reales, calcular sombra bioclimática S(e, t) y mezcla de superficies
+        surface_meters: dict[str, float] = {}
+        weighted_shade = 0.0
+        weighted_trees = 0.0
+        total_step_m = 0.0
+        streets_seen: list[str] = []
+        segments: list[RoutePoint] = []
+
+        for leg in route_obj.get("legs", []):
+            for step in leg.get("steps", []):
+                step_dist = float(step.get("distance", 0.0))
+                if step_dist < 5.0:
+                    continue
+                st_name = (step.get("name") or "").strip() or "Sendero peatonal"
+                loc = step.get("maneuver", {}).get("location")
+                if not loc or len(loc) < 2:
+                    continue
+                s_lon, s_lat = float(loc[0]), float(loc[1])
+                bearing = float(step.get("maneuver", {}).get("bearing_after", 90.0))
+
+                tree_dens, surf, is_park = _estimate_local_tree_density(s_lat, s_lon, st_name)
+                shade = estimate_edge_shade(
+                    tree_density=tree_dens,
+                    street_bearing_deg=bearing,
+                    solar=solar,
+                    cloud_cover_pct=cloud_cover_pct,
+                    is_park_canopy=is_park,
+                )
+
+                surface_meters[surf] = surface_meters.get(surf, 0.0) + step_dist
+                weighted_shade += shade * step_dist
+                weighted_trees += tree_dens * step_dist
+                total_step_m += step_dist
+
+                if st_name != "Sendero peatonal" and st_name not in streets_seen:
+                    streets_seen.append(st_name)
+
+                segments.append(
+                    RoutePoint(
+                        lat=round(s_lat, 6),
+                        lon=round(s_lon, 6),
+                        shade=shade,
+                        surface=surf,
+                        street=st_name,
+                    )
+                )
+
+        denom = max(1.0, total_step_m)
+        shade_pct = int(round((weighted_shade / denom) * 100))
+        tree_pct = int(round((weighted_trees / denom) * 100))
+
+        label_es = {
+            "COMPACTED_EARTH": "Tierra compactada / Parque",
+            "RUBBER": "Senda aeróbica / Caucho",
+            "ASPHALT": "Vereda / Asfalto arbolado",
+        }
+        sorted_surfs = sorted(surface_meters.items(), key=lambda kv: kv[1], reverse=True)
+        mix_parts = [
+            f"{label_es.get(k, k)} ({int(round((m / denom) * 100))}%)"
+            for k, m in sorted_surfs[:2]
+            if int(round((m / denom) * 100)) > 0
+        ]
+        surface_mix = " / ".join(mix_parts) or "Vereda arbolada (100%)"
+
+        # Desnivel acumulado estimado por micro-topografía CABA (barrancas + distancia)
+        base_gain_per_km = 11.5 if require_elevation else 6.0
+        if anchor and anchor.elevation_m >= 24.0:
+            base_gain_per_km += 4.5
+        elevation_gain = int(round((actual_m / 1000.0) * base_gain_per_km))
+
+        # Si el usuario pidió una distancia larga (> 1.45x del anillo del parque), podemos indicar vueltas o retornar la real
+        anchor_label = anchor.name if anchor else "Circuito Urbano Arbolado CABA"
+
+        return SnappedOsmRoute(
+            coordinates=coords,
+            segments=segments[:28],
+            exact_distance_km=round(actual_m / 1000.0, 2),
+            elevation_gain_m=elevation_gain,
+            shade_coverage_pct=min(98, max(15, shade_pct)),
+            tree_lined_ratio_pct=min(98, max(20, tree_pct)),
+            surface_mix=surface_mix,
+            street_summary=streets_seen[:6],
+            anchor_name=anchor_label,
+            router_source="OSM-OSRM-Foot" if "openstreetmap.de" in router_url else "OSRM-Foot",
+        )
+
+    async def geocode_caba(self, query: str) -> list[dict]:
+        """Geocodificación gratuita en CABA vía OpenStreetMap Nominatim."""
+        clean_q = query.strip()
+        if len(clean_q) < 3:
+            return []
+        params = {
+            "q": f"{clean_q}, Ciudad Autónoma de Buenos Aires, Argentina",
+            "format": "json",
+            "limit": 5,
+            "viewbox": "-58.54,-34.52,-58.33,-34.71",
+            "bounded": 1,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=4.0, verify=self._ssl_ctx) as client:
+                resp = await client.get(
+                    NOMINATIM_SEARCH_URL,
+                    params=params,
+                    headers={"User-Agent": "SendaRunningCABA/2.0 (UTN-FRBA)"},
+                )
+                resp.raise_for_status()
+                items = resp.json()
+            results = []
+            for it in items:
+                lat = float(it["lat"])
+                lon = float(it["lon"])
+                if -34.72 <= lat <= -34.50 and -58.56 <= lon <= -58.32:
+                    parts = [p.strip() for p in str(it.get("display_name", "")).split(",")]
+                    short_name = ", ".join(parts[:3])
+                    results.append({"label": short_name, "lat": round(lat, 6), "lon": round(lon, 6)})
+            return results
+        except Exception as exc:
+            logger.warning("Nominatim geocode failed: %s", exc)
+            return []

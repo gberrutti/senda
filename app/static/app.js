@@ -115,6 +115,18 @@ function createOsmMap(elementId, center, zoom = 14) {
   return map;
 }
 
+function setOriginPoint(lat, lon, labelText) {
+  state.selectedCoords = { lat: Number(lat.toFixed(5)), lon: Number(lon.toFixed(5)) };
+  if (state.maps.preview && state.layers.previewMarker) {
+    state.maps.preview.setView([lat, lon], 15);
+    state.layers.previewMarker.setLatLng([lat, lon]);
+  }
+  const hint = document.getElementById("origin-hint");
+  if (hint) {
+    hint.innerHTML = `📍 Partida: <strong>${labelText}</strong> (${state.selectedCoords.lat}, ${state.selectedCoords.lon})`;
+  }
+}
+
 function initPreviewMap() {
   const { lat, lon } = state.selectedCoords;
   state.maps.preview = createOsmMap("map-preview", [lat, lon], 14);
@@ -133,8 +145,8 @@ function initPreviewMap() {
       return;
     }
     setBanner("home-feedback", null, "");
-    state.selectedCoords = { lat: Number(cLat.toFixed(5)), lon: Number(cLon.toFixed(5)) };
-    state.layers.previewMarker.setLatLng([cLat, cLon]);
+    document.querySelectorAll(".park-chip").forEach((c) => c.classList.remove("active"));
+    setOriginPoint(cLat, cLon, "Punto elegido en mapa");
   });
 }
 
@@ -238,8 +250,12 @@ function renderSuggestedRoute(route) {
       : rx.source;
   document.getElementById("ai-advice").textContent = rx.advice;
   document.getElementById("ai-hydration").textContent = `💧 ${rx.hydration_tip}`;
+  const streetsLine =
+    route.street_names && route.street_names.length
+      ? ` · Calles: ${route.street_names.slice(0, 4).join(" → ")}`
+      : "";
   document.getElementById("route-meta-extra").textContent =
-    `📍 ${route.zone_name} · H3 ${route.h3_quadrant} · ${route.bioclimatic_slot} · ${route.surface_mix} · Concurrencia: ${route.crowd_inference.level}`;
+    `📍 ${route.zone_name} · H3 ${route.h3_quadrant} · ${route.bioclimatic_slot} · ${route.surface_mix}${streetsLine}`;
   document.getElementById("dock-target-pace").textContent = rx.target_pace_min_km;
 
   if (!state.maps.route) {
@@ -517,32 +533,81 @@ function bindEvents() {
   document.getElementById("km-plus").onclick = () => updateKm(state.km + 0.5);
   document.getElementById("km-slider").oninput = (e) => updateKm(parseFloat(e.target.value));
 
-  document.getElementById("zone-select").onchange = (e) => {
-    const [lat, lon] = e.target.value.split(",").map(Number);
-    state.selectedCoords = { lat, lon };
-    state.maps.preview.setView([lat, lon], 14);
-    state.layers.previewMarker.setLatLng([lat, lon]);
-  };
+  document.querySelectorAll(".park-chip").forEach((chip) => {
+    chip.onclick = () => {
+      document.querySelectorAll(".park-chip").forEach((c) => c.classList.remove("active"));
+      chip.classList.add("active");
+      const [lat, lon] = chip.dataset.coords.split(",").map(Number);
+      setBanner("home-feedback", null, "");
+      setOriginPoint(lat, lon, chip.textContent.trim());
+    };
+  });
+
+  async function runAddressSearch() {
+    const q = document.getElementById("address-search").value.trim();
+    const box = document.getElementById("search-results");
+    if (q.length < 3) {
+      setBanner("home-feedback", "error", "Escribí al menos 3 letras de una calle, esquina o barrio en CABA.");
+      return;
+    }
+    setBanner("home-feedback", "info", "<span>Buscando dirección en OpenStreetMap CABA...</span>");
+    try {
+      const resp = await fetch(`/api/v1/geocode?q=${encodeURIComponent(q)}`);
+      if (!resp.ok) throw new Error("No se pudo buscar la dirección.");
+      const data = await resp.json();
+      setBanner("home-feedback", null, "");
+      if (!data.results || !data.results.length) {
+        box.className = "search-results";
+        setBanner("home-feedback", "error", "No encontramos esa dirección dentro de CABA. Probá con calle y altura o barrio.");
+        return;
+      }
+      box.innerHTML = data.results
+        .map(
+          (r) =>
+            `<button class="search-result-btn" type="button" data-lat="${r.lat}" data-lon="${r.lon}" data-label="${r.label.replace(/"/g, "&quot;")}">📍 ${r.label}</button>`
+        )
+        .join("");
+      box.className = "search-results open";
+      box.querySelectorAll(".search-result-btn").forEach((b) => {
+        b.onclick = () => {
+          document.querySelectorAll(".park-chip").forEach((c) => c.classList.remove("active"));
+          setOriginPoint(Number(b.dataset.lat), Number(b.dataset.lon), b.dataset.label);
+          document.getElementById("address-search").value = b.dataset.label;
+          box.className = "search-results";
+        };
+      });
+    } catch (err) {
+      setBanner("home-feedback", "error", err.message || "Error al consultar Nominatim.");
+    }
+  }
+
+  document.getElementById("btn-search-addr").onclick = runAddressSearch;
+  document.getElementById("address-search").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      runAddressSearch();
+    }
+  });
 
   document.getElementById("btn-gps").onclick = () => {
     if (!navigator.geolocation) {
       setBanner("home-feedback", "error", "Tu navegador no soporta geolocalización.");
       return;
     }
+    setBanner("home-feedback", "info", "<span>Obteniendo tu ubicación GPS localmente (On-Device)...</span>");
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         const lat = Number(pos.coords.latitude.toFixed(5));
         const lon = Number(pos.coords.longitude.toFixed(5));
         if (lat < -34.72 || lat > -34.50 || lon < -58.56 || lon > -58.32) {
-          setBanner("home-feedback", "info", "<span>Tu GPS está fuera de CABA; mantenemos el parque seleccionado para pruebas.</span>");
+          setBanner("home-feedback", "info", "<span>Tu GPS está fuera de CABA; podés tocar cualquier punto del mapa o buscar una calle porteña.</span>");
           return;
         }
-        state.selectedCoords = { lat, lon };
-        state.maps.preview.setView([lat, lon], 14);
-        state.layers.previewMarker.setLatLng([lat, lon]);
-        setBanner("home-feedback", "info", "<span>Ubicación GPS fijada localmente (On-Device).</span>");
+        document.querySelectorAll(".park-chip").forEach((c) => c.classList.remove("active"));
+        setOriginPoint(lat, lon, "Mi ubicación GPS");
+        setBanner("home-feedback", "info", "<span>✓ Punto de partida fijado con tu GPS actual (On-Device).</span>");
       },
-      () => setBanner("home-feedback", "error", "No pudimos acceder al GPS; podés elegir un parque de la lista.")
+      () => setBanner("home-feedback", "error", "No diste permiso de GPS; podés buscar tu calle o tocar el mapa.")
     );
   };
 

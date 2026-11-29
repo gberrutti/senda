@@ -78,6 +78,11 @@ class ComputedRouteResult:
     crowd_inference: CrowdInference
     coordinates: list[list[float]]
     segments: list[RoutePoint]
+    street_names: list[str] = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.street_names is None:
+            self.street_names = []
 
 
 class BioclimaticRoutingEngine:
@@ -315,6 +320,104 @@ class BioclimaticRoutingEngine:
         res.routing_latency_ms = max(0.8, latency_ms)
         self.route_cache[cache_key] = (now + self.geo_cache_ttl_sec, res)
         return res
+
+    async def suggest_route_async(
+        self,
+        req: RouteSuggestRequest,
+        weather: SmnWeather,
+        osm_router,
+    ) -> ComputedRouteResult:
+        """Camino online con geometría real calle-por-calle (OSRM Foot) + Caché Geoespacial H3."""
+        t0 = time.perf_counter()
+        if not self.weight_layers:
+            self.precompute_all_quadrants(weather)
+
+        dt = (
+            datetime.fromisoformat(req.timestamp.replace("Z", "+00:00"))
+            if req.timestamp
+            else datetime.now(BUENOS_AIRES_TZ)
+        )
+        solar = compute_solar_position(dt)
+        hub = self.resolve_nearest_hub(req.start_coords.lat, req.start_coords.lon)
+        layer = self.weight_layers[f"geo:weights:{hub.h3_quadrant}:{solar.slot}"]
+
+        # Cuantizamos origen GPS a grilla de ~200m para compartir caché entre corredores cercanos
+        q_lat = round(req.start_coords.lat * 500) / 500.0
+        q_lon = round(req.start_coords.lon * 500) / 500.0
+        base_key = self._route_cache_key(
+            hub.h3_quadrant,
+            solar.slot,
+            req.target_distance_km,
+            req.require_elevation,
+            req.prioritize_shade,
+            req.preferred_surfaces,
+        )
+        cache_key = f"{base_key}:{q_lat:.3f},{q_lon:.3f}"
+
+        # 1. Verificar Capa 2 (Caché Geoespacial de Circuitos OSM ya ajustados a calles)
+        now = time.time()
+        cached = self.route_cache.get(cache_key)
+        if cached and cached[0] > now:
+            base_res = cached[1]
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            return ComputedRouteResult(
+                route_id=base_res.route_id,
+                zone_name=base_res.zone_name,
+                h3_quadrant=base_res.h3_quadrant,
+                bioclimatic_slot=solar.slot,
+                solar_elevation_deg=solar.elevation_deg,
+                geo_cache_status="REDIS_GEO_HIT",
+                routing_latency_ms=max(0.4, latency_ms),
+                exact_distance_km=base_res.exact_distance_km,
+                elevation_gain_m=base_res.elevation_gain_m,
+                shade_coverage_pct=base_res.shade_coverage_pct,
+                tree_lined_ratio_pct=base_res.tree_lined_ratio_pct,
+                surface_mix=base_res.surface_mix,
+                crowd_inference=base_res.crowd_inference,
+                coordinates=base_res.coordinates,
+                segments=base_res.segments,
+                street_names=base_res.street_names,
+            )
+
+        # 2. Trazar circuito circular real por calles/senderos OSM desde el punto GPS exacto
+        snapped = await osm_router.compute_street_snapped_loop(
+            start_lat=req.start_coords.lat,
+            start_lon=req.start_coords.lon,
+            target_km=req.target_distance_km,
+            require_elevation=req.require_elevation,
+            avoid_crowd=layer.crowd.level == "HIGH",
+            high_wind=weather.wind_kmh >= 30.0,
+            solar=solar,
+            cloud_cover_pct=weather.cloud_cover_pct,
+        )
+
+        if snapped is not None:
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            res = ComputedRouteResult(
+                route_id=f"rt_osm_{hub.hub_id}_{solar.slot.lower()[:4]}_{int(round(snapped.exact_distance_km * 10))}",
+                zone_name=snapped.anchor_name,
+                h3_quadrant=hub.h3_quadrant,
+                bioclimatic_slot=solar.slot,
+                solar_elevation_deg=solar.elevation_deg,
+                geo_cache_status="PRECOMPUTED_MLD_HIT",
+                routing_latency_ms=max(1.0, latency_ms),
+                exact_distance_km=snapped.exact_distance_km,
+                elevation_gain_m=snapped.elevation_gain_m,
+                shade_coverage_pct=snapped.shade_coverage_pct,
+                tree_lined_ratio_pct=snapped.tree_lined_ratio_pct,
+                surface_mix=snapped.surface_mix,
+                crowd_inference=layer.crowd,
+                coordinates=snapped.coordinates,
+                segments=snapped.segments,
+                street_names=snapped.street_summary,
+            )
+            self.route_cache[cache_key] = (now + self.geo_cache_ttl_sec, res)
+            return res
+
+        # 3. Fallback determinístico local si no hay red hacia OSRM externo
+        fallback = self.suggest_route(req, weather)
+        self.route_cache[cache_key] = (now + self.geo_cache_ttl_sec, fallback)
+        return fallback
 
     def _compute_from_precomputed_layer(
         self,

@@ -35,17 +35,32 @@
 
       <div id="home-feedback" class="feedback-banner" role="alert"></div>
 
-      <div class="zone-row">
-        <select id="zone-select" class="select-pill" aria-label="Zona o parque en CABA">
-          <option value="-34.5665,-58.4195" selected>Bosques de Palermo y Regatas</option>
-          <option value="-34.6064,-58.4357">Parque Centenario y Caballito</option>
-          <option value="-34.6095,-58.3565">Costanera Sur y Reserva Ecológica</option>
-          <option value="-34.5835,-58.4020">Recoleta, Las Heras y Barrancas</option>
-        </select>
-        <button id="btn-gps" class="icon-btn-48" type="button" title="Usar mi ubicación GPS actual">📍</button>
+      <div class="search-row">
+        <input
+          id="address-search"
+          class="search-pill"
+          type="text"
+          placeholder="Buscá calle, esquina o barrio en CABA..."
+          aria-label="Buscar dirección o barrio en CABA"
+        />
+        <button id="btn-search-addr" class="icon-btn-48" type="button" title="Buscar dirección en CABA">🔍</button>
+        <button id="btn-gps" class="icon-btn-48 gps-accent" type="button" title="Usar mi ubicación GPS actual">📍</button>
+      </div>
+      <div id="search-results" class="search-results"></div>
+
+      <div class="park-chips" aria-label="Atajos de parques en CABA">
+        <button class="park-chip active" data-coords="-34.5665,-58.4195" type="button">Palermo</button>
+        <button class="park-chip" data-coords="-34.6064,-58.4357" type="button">Centenario</button>
+        <button class="park-chip" data-coords="-34.6095,-58.3565" type="button">Costanera</button>
+        <button class="park-chip" data-coords="-34.5835,-58.4020" type="button">Recoleta</button>
+        <button class="park-chip" data-coords="-34.6358,-58.4426" type="button">Chacabuco</button>
+        <button class="park-chip" data-coords="-34.5504,-58.4796" type="button">Saavedra</button>
+        <button class="park-chip" data-coords="-34.5589,-58.4494" type="button">Belgrano</button>
       </div>
 
-      <div id="map-preview" class="map-preview-box" aria-label="Mapa de zona en CABA"></div>
+      <div id="origin-hint" class="origin-hint">📍 Punto de partida: <strong>Bosques de Palermo</strong> · Tocá el mapa o usá tu GPS</div>
+
+      <div id="map-preview" class="map-preview-box" aria-label="Mapa interactivo de CABA"></div>
 
       <div class="km-box">
         <div class="km-controls">

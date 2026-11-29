@@ -30,6 +30,7 @@ from app.schemas import (
 from app.security import RateLimiter, contains_prompt_injection
 from app.services.ai_prescriber import AiPrescriberService, compute_deterministic_pace_sec
 from app.services.bioclimatic_engine import BioclimaticRoutingEngine
+from app.services.osm_foot_router import OsmFootRouter
 from app.services.solar_model import BUENOS_AIRES_TZ
 from app.services.weather_smn import WeatherService
 from app.telemetry import TelemetryCollector
@@ -43,6 +44,7 @@ logger = logging.getLogger("senda.api")
 settings = get_settings()
 weather_service = WeatherService(cache_ttl_sec=settings.weather_cache_ttl_sec)
 routing_engine = BioclimaticRoutingEngine(geo_cache_ttl_sec=settings.geo_cache_ttl_sec)
+osm_router = OsmFootRouter()
 ai_prescriber = AiPrescriberService(settings=settings)
 rate_limiter = RateLimiter(
     max_per_minute=settings.rate_limit_routes_per_minute,
@@ -141,6 +143,16 @@ async def get_current_weather(refresh: bool = Query(default=False)):
     return await weather_service.get_weather(force_refresh=refresh)
 
 
+@app.get("/api/v1/geocode", tags=["Ruteo Bioclimático"])
+async def geocode_address(q: str = Query(..., min_length=3, max_length=100)):
+    """Busca cualquier calle, esquina, barrio o parque dentro de CABA vía OpenStreetMap Nominatim."""
+    if contains_prompt_injection(q):
+        telemetry.record_owasp_block()
+        raise HTTPException(status_code=400, detail="Consulta rechazada por filtro de seguridad OWASP LLM01.")
+    results = await osm_router.geocode_caba(q)
+    return {"query": q, "results": results}
+
+
 @app.get("/api/v1/quadrants", tags=["Motor Bioclimático"])
 async def list_precomputed_quadrants():
     return {
@@ -192,8 +204,8 @@ async def suggest_route(
     # Paso 2: Clima SMN cacheado
     weather = await weather_service.get_weather()
 
-    # Paso 3: Consulta instantánea sobre grafo/caché H3 precomputado (<50 ms)
-    route = routing_engine.suggest_route(payload, weather)
+    # Paso 3: Ruteo real sobre calles/senderos OSM desde el punto GPS exacto + Caché H3
+    route = await routing_engine.suggest_route_async(payload, weather, osm_router)
 
     # Paso 4: Prescripción IA con cuota diaria por usuario + Context Caching + Circuit Breaker
     can_call_ai, _ = rate_limiter.can_use_ai(payload.user_id)
@@ -272,6 +284,7 @@ async def suggest_route(
         crowd_inference=route.crowd_inference,
         smn_weather=weather,
         ai_prescription=ai_rx,
+        street_names=route.street_names,
         coordinates=route.coordinates,
         segments=route.segments,
     )

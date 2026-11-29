@@ -149,14 +149,14 @@ body {
   color: var(--muted-text);
 }
 
-/* Selector de zona */
-.zone-row {
+/* Buscador de direcciones + GPS + Chips de parques CABA */
+.search-row {
   display: flex;
-  gap: 8px;
-  margin-bottom: 12px;
+  gap: 6px;
+  margin-bottom: 8px;
 }
 
-.select-pill {
+.search-pill {
   flex: 1;
   min-height: 48px;
   border-radius: 999px;
@@ -164,9 +164,95 @@ body {
   background: var(--beige-card);
   color: var(--charcoal);
   padding: 0 14px;
-  font-size: 13.5px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 500;
   outline: none;
+}
+
+.search-pill:focus {
+  border-color: var(--moss-primary);
+  box-shadow: 0 0 0 3px rgba(38, 67, 53, 0.12);
+}
+
+.gps-accent {
+  background: var(--moss-primary);
+  border-color: var(--moss-primary);
+  color: #FAF8F5;
+}
+
+.gps-accent:hover {
+  background: var(--moss-dark);
+}
+
+.search-results {
+  display: none;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--beige-card);
+  border: 1px solid var(--border-soft);
+  border-radius: 14px;
+  padding: 6px;
+  margin-bottom: 8px;
+  box-shadow: var(--shadow-card);
+}
+
+.search-results.open {
+  display: flex;
+}
+
+.search-result-btn {
+  text-align: left;
+  background: none;
+  border: none;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  color: var(--charcoal);
+  cursor: pointer;
+}
+
+.search-result-btn:hover {
+  background: var(--moss-soft);
+  color: var(--moss-primary);
+}
+
+.park-chips {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  margin-bottom: 6px;
+  scrollbar-width: none;
+}
+
+.park-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.park-chip {
+  flex: 0 0 auto;
+  min-height: 34px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  background: var(--beige-card);
+  color: var(--muted-text);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.park-chip.active {
+  background: var(--moss-primary);
+  border-color: var(--moss-primary);
+  color: #FAF8F5;
+}
+
+.origin-hint {
+  font-size: 11.5px;
+  color: var(--muted-text);
+  margin-bottom: 6px;
+  text-align: center;
 }
 
 .icon-btn-48 {
