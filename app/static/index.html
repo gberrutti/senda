@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="es-AR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#264335" />
+  <title>Senda — Running Bioclimático CABA</title>
+  <link rel="manifest" href="/static/manifest.json" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Barra superior técnica de verificación docente -->
+  <div class="top-audit-bar">
+    <span class="brand-mini">SENDA · CABA v2.0</span>
+    <div class="audit-links">
+      <a href="/telemetry" target="_blank" rel="noopener">Telemetría</a>
+      <a href="/docs" target="_blank" rel="noopener">Swagger API</a>
+    </div>
+  </div>
+
+  <main class="phone-shell" role="application" aria-label="Senda App de Running Bioclimático">
+
+    <!-- ==================== PANTALLA 1: PARÁMETROS INICIALES ==================== -->
+    <section id="screen-home" class="screen active">
+      <h1 class="hero-question">¿a dónde vamos?</h1>
+
+      <div id="weather-strip" class="weather-strip" aria-live="polite">
+        <div>
+          <div id="weather-main" class="weather-main">Cargando SMN CABA...</div>
+          <div id="weather-sub" class="weather-sub">Datos abiertos meteorológicos</div>
+        </div>
+        <span id="weather-badge" class="cache-badge">SMN</span>
+      </div>
+
+      <div id="home-feedback" class="feedback-banner" role="alert"></div>
+
+      <div class="zone-row">
+        <select id="zone-select" class="select-pill" aria-label="Zona o parque en CABA">
+          <option value="-34.5665,-58.4195" selected>Bosques de Palermo y Regatas</option>
+          <option value="-34.6064,-58.4357">Parque Centenario y Caballito</option>
+          <option value="-34.6095,-58.3565">Costanera Sur y Reserva Ecológica</option>
+          <option value="-34.5835,-58.4020">Recoleta, Las Heras y Barrancas</option>
+        </select>
+        <button id="btn-gps" class="icon-btn-48" type="button" title="Usar mi ubicación GPS actual">📍</button>
+      </div>
+
+      <div id="map-preview" class="map-preview-box" aria-label="Mapa de zona en CABA"></div>
+
+      <div class="km-box">
+        <div class="km-controls">
+          <button id="km-minus" class="km-step-btn" type="button" aria-label="Restar 0.5 km">−</button>
+          <div>
+            <div id="km-display" class="km-value">8.5</div>
+            <div class="km-unit">kilómetros</div>
+          </div>
+          <button id="km-plus" class="km-step-btn" type="button" aria-label="Sumar 0.5 km">+</button>
+        </div>
+        <input id="km-slider" class="km-slider" type="range" min="1" max="25" step="0.5" value="8.5" aria-label="Selector de kilómetros" />
+      </div>
+
+      <div class="options-grid">
+        <label class="toggle-chip active" id="chip-shade">
+          <input type="checkbox" id="opt-shade" checked />
+          <span>🌳 Priorizar Sombra</span>
+        </label>
+        <label class="toggle-chip" id="chip-elev">
+          <input type="checkbox" id="opt-elev" />
+          <span>⛰️ Sumar Desnivel</span>
+        </label>
+      </div>
+
+      <div class="inline-select-row">
+        <div class="mini-field">
+          <label for="opt-slot">Franja Solar (Pre-cómputo H3)</label>
+          <select id="opt-slot">
+            <option value="">Hora actual CABA</option>
+            <option value="2026-11-29T06:30:00-03:00">Madrugada (06:30)</option>
+            <option value="2026-11-29T13:00:00-03:00">Mediodía Cenital (13:00)</option>
+            <option value="2026-11-29T16:30:00-03:00">Tarde Sol Alto (16:30)</option>
+            <option value="2026-11-29T19:00:00-03:00">Atardecer (19:00)</option>
+          </select>
+        </div>
+        <div class="mini-field">
+          <label for="opt-level">Nivel del Corredor</label>
+          <select id="opt-level">
+            <option value="principiante">Principiante</option>
+            <option value="intermedio" selected>Intermedio</option>
+            <option value="avanzado">Avanzado</option>
+          </select>
+        </div>
+      </div>
+
+      <button id="btn-suggest" class="btn-primary-pill" type="button">
+        <span>empezar</span>
+        <span>›</span>
+      </button>
+    </section>
+
+    <!-- ==================== PANTALLA 2: RUTA SUGERIDA ==================== -->
+    <section id="screen-route" class="screen">
+      <div class="screen-topbar">
+        <button id="btn-back-home" class="back-pill" type="button">‹ Volver</button>
+        <span id="route-cache-badge" class="cache-badge">PRECOMPUTED_MLD_HIT · 2 ms</span>
+      </div>
+
+      <div class="route-stats-card">
+        <div class="stat-cell">
+          <div id="r-duration" class="stat-num">00:45</div>
+          <div class="stat-lbl">Estimado</div>
+        </div>
+        <div class="stat-cell">
+          <div id="r-km" class="stat-num">8.5 km</div>
+          <div class="stat-lbl">Distancia</div>
+        </div>
+        <div class="stat-cell">
+          <div id="r-elev" class="stat-num">120 m</div>
+          <div class="stat-lbl">Desnivel</div>
+        </div>
+        <div class="stat-cell">
+          <div id="r-shade" class="stat-num">84%</div>
+          <div class="stat-lbl">🌳 Sombra</div>
+        </div>
+      </div>
+
+      <div id="map-route" class="map-route-box" aria-label="Mapa de circuito bioclimático sugerido"></div>
+
+      <div class="ai-card">
+        <div class="ai-card-header">
+          <span class="ai-title">Prescripción Adaptativa Senda</span>
+          <span id="ai-source-pill" class="ai-source-pill">GEMINI_LIVE</span>
+        </div>
+        <p id="ai-advice" class="ai-advice">Calculando recomendación...</p>
+        <p id="ai-hydration" class="ai-meta-line"></p>
+        <p id="route-meta-extra" class="ai-meta-line" style="margin-top:4px;"></p>
+      </div>
+
+      <div class="route-action-dock">
+        <div class="dock-metrics">
+          <div>
+            <div class="big">00:00</div>
+            <div class="lbl">tiempo</div>
+          </div>
+          <div>
+            <div class="big">0.00</div>
+            <div class="lbl">kilómetros</div>
+          </div>
+          <div>
+            <div id="dock-target-pace" class="big">05:18</div>
+            <div class="lbl">ritmo obj.</div>
+          </div>
+        </div>
+
+        <div class="dock-buttons">
+          <button id="btn-recalc" class="dock-side-btn" type="button">
+            <span class="dock-side-icon">🗺️</span>
+            <span>Ajustar</span>
+          </button>
+          <button id="btn-start-run" class="play-circle" type="button" aria-label="Iniciar Modo Carrera">▶</button>
+          <button id="btn-view-history" class="dock-side-btn" type="button">
+            <span class="dock-side-icon">📊</span>
+            <span>Historial</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== PANTALLA 3: MODO CARRERA ==================== -->
+    <section id="screen-run" class="screen">
+      <div class="privacy-live-pill">
+        🔒 GPS On-Device · Recorte automático 250 m al finalizar (Ley 25.326)
+      </div>
+
+      <div id="map-run" class="map-run-box" aria-label="Tracking en vivo de carrera"></div>
+
+      <div class="run-big-panel">
+        <div class="run-metric-row">
+          <span class="run-huge-unit">⏱</span>
+          <span id="live-pace" class="run-huge-num">05:18</span>
+          <span class="run-huge-unit">min/km</span>
+        </div>
+        <div class="run-metric-row">
+          <span class="run-huge-unit">📍</span>
+          <span id="live-km" class="run-huge-num">0.00</span>
+          <span class="run-huge-unit">km</span>
+        </div>
+        <div class="run-metric-row">
+          <span class="run-huge-unit">🕒</span>
+          <span id="live-time" class="run-huge-num">00:00</span>
+        </div>
+
+        <div style="margin-top:8px;font-size:11.5px;color:#4F5D55;">
+          <label style="cursor:pointer;">
+            <input type="checkbox" id="opt-simulate-gps" checked />
+            Modo Simulador de Carrera (demo rápida para escritorio)
+          </label>
+        </div>
+
+        <div class="run-controls">
+          <button id="btn-pause-run" class="play-circle" type="button" aria-label="Pausar o reanudar">⏸</button>
+          <button id="btn-lock-screen" class="lock-circle" type="button">Lock</button>
+          <button id="btn-finish-run" class="finish-pill" type="button">Terminar</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== PANTALLA 4: META LOGRADA + FEEDBACK RPE ==================== -->
+    <section id="screen-summary" class="screen">
+      <div class="goal-header">
+        <div class="goal-check">✓</div>
+        <h2 class="goal-title">META<br>LOGRADA</h2>
+        <div id="sum-km" class="goal-km">8.5 km</div>
+        <div class="goal-submetrics">
+          <div>
+            <div id="sum-time" class="val">44:12</div>
+            <div class="lbl">tiempo</div>
+          </div>
+          <div>
+            <div id="sum-pace" class="val">05:18</div>
+            <div class="lbl">ritmo min/km</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="privacy-trim-banner" class="privacy-live-pill">
+        🔒 Ofuscación On-Device aplicada: 250 m recortados en inicio y fin
+      </div>
+
+      <div id="map-summary" class="map-summary-box" aria-label="Resumen de traza ofuscada"></div>
+
+      <div class="rpe-card">
+        <p class="rpe-card-title">¿Cómo te sentiste? (Escala RPE cerrada)</p>
+        <div class="rpe-row" role="radiogroup" aria-label="Percepción de esfuerzo RPE 1 a 5">
+          <button class="rpe-btn" data-rpe="1" type="button">😌<span>Muy fácil</span></button>
+          <button class="rpe-btn" data-rpe="2" type="button">🙂<span>Cómodo</span></button>
+          <button class="rpe-btn selected" data-rpe="3" type="button">😊<span>Equilibrado</span></button>
+          <button class="rpe-btn" data-rpe="4" type="button">😅<span>Exigente</span></button>
+          <button class="rpe-btn" data-rpe="5" type="button">🥵<span>Al límite</span></button>
+        </div>
+      </div>
+
+      <div id="summary-feedback" class="feedback-banner" role="status"></div>
+
+      <button id="btn-save-session" class="btn-primary-pill" type="button">Finalizar y Guardar</button>
+      <div style="text-align:center;margin-top:10px;">
+        <button id="btn-new-route" class="btn-secondary-pill" type="button">Planificar nueva ruta</button>
+      </div>
+
+      <div id="history-container" class="history-list"></div>
+    </section>
+
+  </main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

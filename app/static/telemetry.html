@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="es-AR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Senda — Auditoría de Silicio y Telemetría en Vivo</title>
+  <style>
+    :root {
+      --bg: #111916;
+      --panel: #192520;
+      --border: #2B3E35;
+      --moss: #486955;
+      --accent: #7ED9A4;
+      --text: #EDF3EF;
+      --muted: #9DB1A5;
+      --warn: #F2C96B;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+    }
+    .container { max-width: 1120px; margin: 0 auto; }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 14px;
+      margin-bottom: 18px;
+    }
+    h1 { margin: 0; font-size: 20px; letter-spacing: 0.4px; }
+    .sub { font-size: 12.5px; color: var(--muted); margin-top: 4px; }
+    .actions { display: flex; gap: 10px; }
+    .btn {
+      background: var(--moss);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 9px 14px;
+      font-weight: 700;
+      font-size: 12.5px;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    .btn.secondary { background: var(--panel); border: 1px solid var(--border); color: var(--text); }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .kpi {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+    }
+    .kpi-label { font-size: 11px; text-transform: uppercase; color: var(--muted); letter-spacing: 0.6px; }
+    .kpi-val { font-size: 26px; font-weight: 800; color: var(--accent); margin-top: 6px; font-variant-numeric: tabular-nums; }
+    .kpi-sub { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 18px;
+      overflow-x: auto;
+    }
+    .panel h2 { margin: 0 0 12px 0; font-size: 14.5px; color: #DCE8E0; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+    th { color: var(--muted); font-size: 11px; text-transform: uppercase; }
+    code { font-family: "SFMono-Regular", Menlo, Consolas, monospace; font-size: 11.5px; color: var(--accent); }
+    .pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+      background: #233A2F;
+      color: var(--accent);
+    }
+    .pill.warn { background: #3D3219; color: var(--warn); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>SENDA · AUDITORÍA DE SILICIO Y TELEMETRÍA EN PRODUCCIÓN</h1>
+        <div class="sub">Motor de Ruteo Bioclimático H3 · Caché Geoespacial Multicapa · Consumo de Tokens Gemini · OWASP</div>
+      </div>
+      <div class="actions">
+        <button id="btn-precompute" class="btn" type="button">↻ Ejecutar Pre-Cómputo H3</button>
+        <a class="btn secondary" href="/">Abrir App Móvil</a>
+        <a class="btn secondary" href="/docs">Swagger OpenAPI</a>
+      </div>
+    </header>
+
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="kpi-label">Latencia Ruteo (P50 / P95)</div>
+        <div id="k-routing" class="kpi-val">—</div>
+        <div class="kpi-sub">Objetivo &lt; 150 ms (OSRM/H3 RAM)</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Geo Cache Hit Ratio</div>
+        <div id="k-geo-hit" class="kpi-val">—</div>
+        <div id="k-geo-layers" class="kpi-sub">Capas H3 precomputadas</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Tokens Consumidos (In / Out)</div>
+        <div id="k-tokens" class="kpi-val">—</div>
+        <div id="k-ai-model" class="kpi-sub">Costo operativo: $0.00 USD</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Circuit Breaker IA</div>
+        <div id="k-cb" class="kpi-val">—</div>
+        <div id="k-owasp" class="kpi-sub">Bloqueos OWASP: 0</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Cuadrantes H3 Precomputados — Cobertura Promedio de Sombra (%) por Franja Horaria Solar</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Zona CABA</th>
+            <th>Cuadrante H3</th>
+            <th>Aristas</th>
+            <th>Madrugada</th>
+            <th>Mañana</th>
+            <th>Mediodía</th>
+            <th>Tarde Sol Alto</th>
+            <th>Atardecer</th>
+            <th>Noche</th>
+          </tr>
+        </thead>
+        <tbody id="quadrants-body"></tbody>
+      </table>
+    </div>
+
+    <div class="panel">
+      <h2>Trazas Recientes de Producción (HTTP 200 · Latencias · Caché · Tokens)</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Timestamp</th>
+            <th>Status</th>
+            <th>Zona / H3</th>
+            <th>Franja</th>
+            <th>Caché Geo</th>
+            <th>Ruteo ms</th>
+            <th>Total ms</th>
+            <th>Sombra</th>
+            <th>Fuente IA</th>
+            <th>Tokens (In/Out)</th>
+          </tr>
+        </thead>
+        <tbody id="traces-body"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    async function refreshDashboard() {
+      const [telRes, quadRes] = await Promise.all([
+        fetch("/api/v1/telemetry"),
+        fetch("/api/v1/quadrants"),
+      ]);
+      const tel = await telRes.json();
+      const quad = await quadRes.json();
+      const m = tel.metrics;
+
+      document.getElementById("k-routing").textContent = `${m.routing_p50_ms} / ${m.routing_p95_ms} ms`;
+      document.getElementById("k-geo-hit").textContent = `${m.geo_cache_hit_ratio_pct}%`;
+      document.getElementById("k-geo-layers").textContent =
+        `${tel.precompute.layers_in_ram} capas H3 · batch en ${tel.precompute.last_run_ms} ms`;
+      document.getElementById("k-tokens").textContent = `${m.total_tokens_input} / ${m.total_tokens_output}`;
+      document.getElementById("k-ai-model").textContent = `Modelo: ${tel.primary_ai_model} · $0.00 USD`;
+      document.getElementById("k-cb").textContent = tel.circuit_breaker.state;
+      document.getElementById("k-owasp").textContent =
+        `AI Hit: ${m.ai_cache_hit_ratio_pct}% · Bloqueos OWASP: ${m.owasp_blocks}`;
+
+      document.getElementById("quadrants-body").innerHTML = quad.quadrants
+        .map((q) => {
+          const s = q.avg_shade_by_slot_pct || {};
+          return `<tr>
+            <td><strong>${q.zone_name}</strong></td>
+            <td><code>${q.h3_quadrant}</code></td>
+            <td>${q.edges_count}</td>
+            <td>${s.MADRUGADA ?? "-"}%</td>
+            <td>${s.MANANA ?? "-"}%</td>
+            <td>${s.MEDIODIA_CENITAL ?? "-"}%</td>
+            <td>${s.TARDE_SOL_ALTO ?? "-"}%</td>
+            <td>${s.ATARDECER ?? "-"}%</td>
+            <td>${s.NOCHE ?? "-"}%</td>
+          </tr>`;
+        })
+        .join("");
+
+      const traces = m.recent_traces || [];
+      document.getElementById("traces-body").innerHTML = traces.length
+        ? traces
+            .map(
+              (t) => `<tr>
+                <td><code>${t.timestamp}</code></td>
+                <td><span class="pill">HTTP ${t.http_status}</span></td>
+                <td>${t.zone_name}<br/><code>${t.h3_quadrant}</code></td>
+                <td>${t.bioclimatic_slot}</td>
+                <td><span class="pill">${t.geo_cache_status}</span></td>
+                <td><strong>${t.routing_latency_ms} ms</strong></td>
+                <td>${t.total_latency_ms} ms</td>
+                <td>${t.shade_coverage_pct}%</td>
+                <td><span class="pill ${t.ai_source === "DETERMINISTIC_FALLBACK" ? "warn" : ""}">${t.ai_source}</span></td>
+                <td>${t.tokens_input} / ${t.tokens_output}</td>
+              </tr>`
+            )
+            .join("")
+        : `<tr><td colspan="10" style="color:#9DB1A5;">Aún no hay consultas registradas. Generá una ruta en la App Móvil para ver trazas en vivo.</td></tr>`;
+    }
+
+    document.getElementById("btn-precompute").onclick = async () => {
+      const btn = document.getElementById("btn-precompute");
+      btn.disabled = true;
+      btn.textContent = "Precalculando H3...";
+      await fetch("/api/v1/admin/precompute", { method: "POST" });
+      btn.disabled = false;
+      btn.textContent = "↻ Ejecutar Pre-Cómputo H3";
+      refreshDashboard();
+    };
+
+    refreshDashboard();
+    setInterval(refreshDashboard, 5000);
+  </script>
+</body>
+</html>

@@ -1,0 +1,589 @@
+/**
+ * SENDA — Frontend Mobile-First PWA
+ * Implementa las 4 pantallas oficiales, mapa Leaflet/OSM con trazado bioclimático,
+ * ofuscación GPS real On-Device de 250 metros (Ley 25.326) y Heurísticas de Nielsen.
+ */
+
+const USER_ID = "usr_giselle_caba";
+
+const state = {
+  km: 8.5,
+  selectedCoords: { lat: -34.5665, lon: -58.4195 },
+  currentRoute: null,
+  abortController: null,
+  runTimer: null,
+  runPaused: false,
+  screenLocked: false,
+  runElapsedSec: 0,
+  runDistanceKm: 0,
+  recordedTrack: [],
+  simIndex: 0,
+  selectedRpe: 3,
+  maps: {
+    preview: null,
+    route: null,
+    run: null,
+    summary: null,
+  },
+  layers: {
+    previewMarker: null,
+    routeGroup: null,
+    runGroup: null,
+    runRunnerMarker: null,
+    summaryGroup: null,
+  },
+};
+
+/* ==================== UTILIDADES GEOESPACIALES ON-DEVICE ==================== */
+function haversineMeters(a, b) {
+  const R = 6371000;
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const dLat = toRad(b[0] - a[0]);
+  const dLon = toRad(b[1] - a[1]);
+  const s =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(a[0])) * Math.cos(toRad(b[0])) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(s), Math.sqrt(1 - s));
+}
+
+/**
+ * OFUSCACIÓN LOCAL ON-DEVICE (Ley Nacional N° 25.326)
+ * Recorta los primeros 250 m y los últimos 250 m de la traza GPS EN EL DISPOSITIVO
+ * antes de sincronizar cualquier resumen con el servidor.
+ */
+function obfuscateTrackOnDevice(rawTrack, radiusMeters = 250) {
+  if (!rawTrack || rawTrack.length < 4) {
+    return { safeTrack: [], trimmedTrackStart: rawTrack || [], trimmedTrackEnd: [], trimmedCount: rawTrack ? rawTrack.length : 0 };
+  }
+
+  let startIdx = 0;
+  let accStart = 0;
+  while (startIdx < rawTrack.length - 2 && accStart < radiusMeters) {
+    accStart += haversineMeters(rawTrack[startIdx], rawTrack[startIdx + 1]);
+    startIdx++;
+  }
+
+  let endIdx = rawTrack.length - 1;
+  let accEnd = 0;
+  while (endIdx > startIdx + 1 && accEnd < radiusMeters) {
+    accEnd += haversineMeters(rawTrack[endIdx], rawTrack[endIdx - 1]);
+    endIdx--;
+  }
+
+  const trimmedStart = rawTrack.slice(0, startIdx + 1);
+  const trimmedEnd = rawTrack.slice(endIdx);
+  const safeTrack = rawTrack.slice(startIdx, endIdx + 1);
+  const trimmedCount = startIdx + (rawTrack.length - 1 - endIdx);
+
+  return { safeTrack, trimmedTrackStart: trimmedStart, trimmedTrackEnd: trimmedEnd, trimmedCount };
+}
+
+function formatMMSS(totalSec) {
+  const m = Math.floor(totalSec / 60);
+  const s = Math.floor(totalSec % 60);
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+/* ==================== NAVEGACIÓN ENTRE PANTALLAS ==================== */
+function showScreen(screenId) {
+  document.querySelectorAll(".screen").forEach((el) => el.classList.remove("active"));
+  document.getElementById(screenId).classList.add("active");
+  setTimeout(() => {
+    Object.values(state.maps).forEach((m) => {
+      if (m) m.invalidateSize();
+    });
+  }, 80);
+}
+
+function setBanner(elId, type, htmlContent) {
+  const el = document.getElementById(elId);
+  el.className = "feedback-banner";
+  if (!type) {
+    el.innerHTML = "";
+    return;
+  }
+  el.classList.add(type);
+  el.innerHTML = htmlContent;
+}
+
+/* ==================== INICIALIZACIÓN DE MAPAS LEAFLET (OSM) ==================== */
+function createOsmMap(elementId, center, zoom = 14) {
+  const map = L.map(elementId, { zoomControl: false, attributionControl: false }).setView(center, zoom);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 18,
+  }).addTo(map);
+  return map;
+}
+
+function initPreviewMap() {
+  const { lat, lon } = state.selectedCoords;
+  state.maps.preview = createOsmMap("map-preview", [lat, lon], 14);
+  state.layers.previewMarker = L.circleMarker([lat, lon], {
+    radius: 9,
+    color: "#264335",
+    fillColor: "#486955",
+    fillOpacity: 0.9,
+    weight: 3,
+  }).addTo(state.maps.preview);
+
+  state.maps.preview.on("click", (ev) => {
+    const { lat: cLat, lng: cLon } = ev.latlng;
+    if (cLat < -34.72 || cLat > -34.50 || cLon < -58.56 || cLon > -58.32) {
+      setBanner("home-feedback", "error", "Seleccioná un punto dentro de la Ciudad Autónoma de Buenos Aires (CABA).");
+      return;
+    }
+    setBanner("home-feedback", null, "");
+    state.selectedCoords = { lat: Number(cLat.toFixed(5)), lon: Number(cLon.toFixed(5)) };
+    state.layers.previewMarker.setLatLng([cLat, cLon]);
+  });
+}
+
+/* ==================== CLIMA EN VIVO SMN ==================== */
+async function loadWeather() {
+  try {
+    const resp = await fetch("/api/v1/weather");
+    if (!resp.ok) throw new Error("SMN offline");
+    const w = await resp.json();
+    const strip = document.getElementById("weather-strip");
+    strip.className = "weather-strip";
+    if (w.alert === "YELLOW") strip.classList.add("alert-warn");
+    if (w.alert === "ORANGE" || w.alert === "RED") strip.classList.add("alert-danger");
+
+    document.getElementById("weather-main").textContent = `${w.temp_c}°C (ST ${w.feels_like_c}°C) · ${w.condition}`;
+    document.getElementById("weather-sub").textContent = `Humedad ${w.humidity_pct}% · Viento ${w.wind_kmh} km/h · ${w.source}`;
+    document.getElementById("weather-badge").textContent = w.alert !== "NONE" ? `ALERTA ${w.alert}` : w.weather_mode;
+  } catch {
+    document.getElementById("weather-main").textContent = "Clima CABA en modo respaldo";
+    document.getElementById("weather-sub").textContent = "Sin conexión al feed SMN; el ruteo local sigue operativo.";
+  }
+}
+
+/* ==================== PANTALLA 1 -> 2: SUGERIR RUTA ==================== */
+async function requestSuggestedRoute() {
+  // Heurística de Nielsen #5: Validación previa en frontend antes de consumir API/tokens
+  if (isNaN(state.km) || state.km < 1 || state.km > 30) {
+    setBanner("home-feedback", "error", "La distancia objetivo debe estar entre 1.0 y 30.0 km.");
+    return;
+  }
+
+  const btn = document.getElementById("btn-suggest");
+  btn.disabled = true;
+
+  // Heurística de Nielsen #1 (Visibilidad) + #3 (Control: botón cancelar)
+  state.abortController = new AbortController();
+  setBanner(
+    "home-feedback",
+    "info",
+    `<span>Calculando ruta bioclimática H3 y prescripción IA...</span>
+     <button id="btn-cancel-req" type="button" style="border:none;background:#264335;color:#fff;border-radius:8px;padding:4px 9px;font-size:11px;cursor:pointer;">Cancelar</button>`
+  );
+  document.getElementById("btn-cancel-req").onclick = () => {
+    if (state.abortController) state.abortController.abort();
+  };
+
+  const payload = {
+    user_id: USER_ID,
+    start_coords: state.selectedCoords,
+    target_distance_km: state.km,
+    require_elevation: document.getElementById("opt-elev").checked,
+    prioritize_shade: document.getElementById("opt-shade").checked,
+    preferred_surfaces: ["COMPACTED_EARTH", "RUBBER"],
+    runner_level: document.getElementById("opt-level").value,
+    timestamp: document.getElementById("opt-slot").value || null,
+  };
+
+  try {
+    const resp = await fetch("/api/v1/routes/suggest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: state.abortController.signal,
+    });
+
+    if (!resp.ok) {
+      const errData = await resp.json().catch(() => ({}));
+      throw new Error(errData.detail || `Error del servidor (HTTP ${resp.status})`);
+    }
+
+    const data = await resp.json();
+    state.currentRoute = data;
+    setBanner("home-feedback", null, "");
+    renderSuggestedRoute(data);
+    showScreen("screen-route");
+  } catch (err) {
+    // Heurística de Nielsen #9: Mensajes claros sin filtrar trazas crudas
+    if (err.name === "AbortError") {
+      setBanner("home-feedback", "info", "<span>Solicitud cancelada por el usuario.</span>");
+    } else {
+      setBanner("home-feedback", "error", err.message || "No pudimos calcular tu ruta. Revisá tu conexión e intentá nuevamente.");
+    }
+  } finally {
+    btn.disabled = false;
+    state.abortController = null;
+  }
+}
+
+function renderSuggestedRoute(route) {
+  document.getElementById("route-cache-badge").textContent =
+    `${route.geo_cache_status} · ${route.routing_latency_ms} ms`;
+  document.getElementById("r-duration").textContent = `${route.estimated_duration_min} min`;
+  document.getElementById("r-km").textContent = `${route.exact_distance_km} km`;
+  document.getElementById("r-elev").textContent = `${route.elevation_gain_m} m`;
+  document.getElementById("r-shade").textContent = `${route.shade_coverage_pct}%`;
+
+  const rx = route.ai_prescription;
+  document.getElementById("ai-source-pill").textContent =
+    rx.source === "GEMINI_LIVE"
+      ? `GEMINI LIVE · ${rx.tokens_input + rx.tokens_output} tok`
+      : rx.source;
+  document.getElementById("ai-advice").textContent = rx.advice;
+  document.getElementById("ai-hydration").textContent = `💧 ${rx.hydration_tip}`;
+  document.getElementById("route-meta-extra").textContent =
+    `📍 ${route.zone_name} · H3 ${route.h3_quadrant} · ${route.bioclimatic_slot} · ${route.surface_mix} · Concurrencia: ${route.crowd_inference.level}`;
+  document.getElementById("dock-target-pace").textContent = rx.target_pace_min_km;
+
+  if (!state.maps.route) {
+    state.maps.route = createOsmMap("map-route", route.coordinates[0], 14);
+    state.layers.routeGroup = L.layerGroup().addTo(state.maps.route);
+  }
+  state.layers.routeGroup.clearLayers();
+
+  const poly = L.polyline(route.coordinates, {
+    color: "#264335",
+    weight: 5,
+    opacity: 0.92,
+  }).addTo(state.layers.routeGroup);
+
+  L.circleMarker(route.coordinates[0], {
+    radius: 8,
+    color: "#FAF8F5",
+    fillColor: "#264335",
+    fillOpacity: 1,
+    weight: 3,
+  })
+    .bindPopup(`Inicio · ${route.zone_name}`)
+    .addTo(state.layers.routeGroup);
+
+  // Marcar segmentos destacados con % de sombra
+  route.segments.slice(0, 8).forEach((seg) => {
+    const shadePct = Math.round(seg.shade * 100);
+    L.circleMarker([seg.lat, seg.lon], {
+      radius: 4.5,
+      color: shadePct >= 75 ? "#264335" : "#C47D22",
+      fillColor: shadePct >= 75 ? "#486955" : "#E8A23C",
+      fillOpacity: 0.95,
+      weight: 1.5,
+    })
+      .bindPopup(`<strong>${seg.street}</strong><br/>Sombra estimada: ${shadePct}%<br/>Superficie: ${seg.surface}`)
+      .addTo(state.layers.routeGroup);
+  });
+
+  setTimeout(() => {
+    state.maps.route.invalidateSize();
+    state.maps.route.fitBounds(poly.getBounds(), { padding: [22, 22] });
+  }, 100);
+}
+
+/* ==================== PANTALLA 3: MODO CARRERA ==================== */
+function startRunMode() {
+  if (!state.currentRoute) return;
+  const route = state.currentRoute;
+  state.runPaused = false;
+  state.screenLocked = false;
+  state.runElapsedSec = 0;
+  state.runDistanceKm = 0;
+  state.simIndex = 0;
+  state.recordedTrack = [route.coordinates[0]];
+
+  document.getElementById("btn-pause-run").textContent = "⏸";
+  document.getElementById("btn-lock-screen").textContent = "Lock";
+  document.getElementById("live-pace").textContent = route.ai_prescription.target_pace_min_km;
+  document.getElementById("live-km").textContent = "0.00";
+  document.getElementById("live-time").textContent = "00:00";
+
+  showScreen("screen-run");
+
+  if (!state.maps.run) {
+    state.maps.run = createOsmMap("map-run", route.coordinates[0], 15);
+    state.layers.runGroup = L.layerGroup().addTo(state.maps.run);
+  }
+  state.layers.runGroup.clearLayers();
+  const poly = L.polyline(route.coordinates, { color: "#486955", weight: 4, opacity: 0.65, dashArray: "6 6" }).addTo(
+    state.layers.runGroup
+  );
+  state.layers.runRunnerMarker = L.circleMarker(route.coordinates[0], {
+    radius: 9,
+    color: "#FAF8F5",
+    fillColor: "#264335",
+    fillOpacity: 1,
+    weight: 3,
+  }).addTo(state.layers.runGroup);
+
+  setTimeout(() => {
+    state.maps.run.invalidateSize();
+    state.maps.run.fitBounds(poly.getBounds(), { padding: [20, 20] });
+  }, 100);
+
+  if (state.runTimer) clearInterval(state.runTimer);
+  state.runTimer = setInterval(() => {
+    if (state.runPaused) return;
+    const simulate = document.getElementById("opt-simulate-gps").checked;
+    state.runElapsedSec += simulate ? 18 : 1; // Simulador acelera 18x para demo fluida
+
+    if (simulate) {
+      const coords = route.coordinates;
+      if (state.simIndex < coords.length - 1) {
+        const prev = coords[state.simIndex];
+        state.simIndex++;
+        const next = coords[state.simIndex];
+        state.recordedTrack.push(next);
+        state.runDistanceKm += haversineMeters(prev, next) / 1000;
+        state.layers.runRunnerMarker.setLatLng(next);
+      } else {
+        state.runDistanceKm = route.exact_distance_km;
+        finishRunMode();
+        return;
+      }
+    } else if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const pt = [pos.coords.latitude, pos.coords.longitude];
+          const last = state.recordedTrack[state.recordedTrack.length - 1];
+          const delta = haversineMeters(last, pt);
+          if (delta >= 5) {
+            state.recordedTrack.push(pt);
+            state.runDistanceKm += delta / 1000;
+            state.layers.runRunnerMarker.setLatLng(pt);
+          }
+        },
+        () => {}
+      );
+    }
+
+    const displayKm = Math.min(route.exact_distance_km, state.runDistanceKm);
+    document.getElementById("live-km").textContent = displayKm.toFixed(2);
+    document.getElementById("live-time").textContent = formatMMSS(state.runElapsedSec);
+    if (displayKm >= 0.08) {
+      const paceSec = Math.round(state.runElapsedSec / displayKm);
+      document.getElementById("live-pace").textContent = formatMMSS(Math.min(600, Math.max(210, paceSec)));
+    }
+  }, 500);
+}
+
+function finishRunMode() {
+  if (state.runTimer) {
+    clearInterval(state.runTimer);
+    state.runTimer = null;
+  }
+  const route = state.currentRoute;
+  // Si terminó muy rápido en demo, tomamos los puntos de la ruta para mostrar ofuscación real
+  const fullTrack = state.recordedTrack.length >= 6 ? state.recordedTrack : route.coordinates;
+  const obf = obfuscateTrackOnDevice(fullTrack, 250);
+  state.lastObfuscation = obf;
+
+  const finalKm = Math.max(0.5, Number((state.runDistanceKm > 0.3 ? state.runDistanceKm : route.exact_distance_km).toFixed(2)));
+  const finalSec = Math.max(60, state.runElapsedSec > 30 ? state.runElapsedSec : route.estimated_duration_min * 60);
+  const paceStr = formatMMSS(Math.round(finalSec / finalKm));
+
+  state.pendingSummary = {
+    distance_km: finalKm,
+    duration_sec: finalSec,
+    avg_pace_min_km: paceStr,
+    trimmed_points_count: obf.trimmedCount,
+  };
+
+  document.getElementById("sum-km").textContent = `${finalKm.toFixed(1)} km`;
+  document.getElementById("sum-time").textContent = formatMMSS(finalSec);
+  document.getElementById("sum-pace").textContent = paceStr;
+  document.getElementById("privacy-trim-banner").textContent =
+    `🔒 Ofuscación On-Device aplicada: 250 m recortados (${obf.trimmedCount} puntos extremos borrados en tu equipo)`;
+
+  setBanner("summary-feedback", null, "");
+  showScreen("screen-summary");
+
+  if (!state.maps.summary) {
+    state.maps.summary = createOsmMap("map-summary", fullTrack[0], 14);
+    state.layers.summaryGroup = L.layerGroup().addTo(state.maps.summary);
+  }
+  state.layers.summaryGroup.clearLayers();
+
+  // Tramos recortados (en gris punteado — jamás salen del dispositivo)
+  if (obf.trimmedTrackStart.length > 1) {
+    L.polyline(obf.trimmedTrackStart, { color: "#9AA59E", weight: 4, dashArray: "4 6" }).addTo(state.layers.summaryGroup);
+  }
+  if (obf.trimmedTrackEnd.length > 1) {
+    L.polyline(obf.trimmedTrackEnd, { color: "#9AA59E", weight: 4, dashArray: "4 6" }).addTo(state.layers.summaryGroup);
+  }
+  // Tramo seguro anonimizado (verde musgo)
+  const mainPoly = L.polyline(obf.safeTrack.length > 1 ? obf.safeTrack : fullTrack, {
+    color: "#264335",
+    weight: 5,
+  }).addTo(state.layers.summaryGroup);
+
+  setTimeout(() => {
+    state.maps.summary.invalidateSize();
+    state.maps.summary.fitBounds(mainPoly.getBounds(), { padding: [16, 16] });
+  }, 100);
+}
+
+/* ==================== PANTALLA 4: GUARDAR SESIÓN OFUSCADA ==================== */
+async function saveSession() {
+  const route = state.currentRoute;
+  const sum = state.pendingSummary;
+  if (!route || !sum) return;
+
+  const btn = document.getElementById("btn-save-session");
+  btn.disabled = true;
+
+  const payload = {
+    user_id: USER_ID,
+    route_id: route.route_id,
+    zone_name: route.zone_name,
+    distance_km: sum.distance_km,
+    duration_sec: sum.duration_sec,
+    avg_pace_min_km: sum.avg_pace_min_km,
+    elevation_gain_m: route.elevation_gain_m,
+    shade_coverage_pct: route.shade_coverage_pct,
+    rpe_score: state.selectedRpe,
+    obfuscation_applied_m: 250,
+    trimmed_points_count: sum.trimmed_points_count,
+  };
+
+  try {
+    const resp = await fetch("/api/v1/sessions/complete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok) throw new Error(`Error al guardar (HTTP ${resp.status})`);
+    const data = await resp.json();
+    setBanner("summary-feedback", "info", `<span>✓ ${data.next_calibration_note}</span>`);
+    await loadHistory();
+  } catch (err) {
+    setBanner("summary-feedback", "error", err.message || "Error al sincronizar la sesión.");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function loadHistory() {
+  try {
+    const resp = await fetch(`/api/v1/sessions?user_id=${encodeURIComponent(USER_ID)}`);
+    if (!resp.ok) return;
+    const rows = await resp.json();
+    const container = document.getElementById("history-container");
+    if (!rows.length) {
+      container.innerHTML = "";
+      return;
+    }
+    container.innerHTML =
+      `<div style="font-size:11.5px;font-weight:700;color:#4F5D55;margin-top:4px;">HISTORIAL ANONIMIZADO (${rows.length})</div>` +
+      rows
+        .slice(0, 5)
+        .map(
+          (r) => `
+          <div class="history-item">
+            <div>
+              <strong>${r.zone_name}</strong><br/>
+              <span style="color:#4F5D55;">${r.distance_km} km · ${r.avg_pace_min_km}/km · 🌳 ${r.shade_coverage_pct}%</span>
+            </div>
+            <span class="cache-badge">RPE ${r.rpe_score}/5</span>
+          </div>`
+        )
+        .join("");
+  } catch {
+    // silencioso
+  }
+}
+
+/* ==================== EVENTOS UI ==================== */
+function bindEvents() {
+  const updateKm = (val) => {
+    state.km = Math.max(1.0, Math.min(25.0, Math.round(val * 2) / 2));
+    document.getElementById("km-display").textContent = state.km.toFixed(1);
+    document.getElementById("km-slider").value = state.km;
+  };
+
+  document.getElementById("km-minus").onclick = () => updateKm(state.km - 0.5);
+  document.getElementById("km-plus").onclick = () => updateKm(state.km + 0.5);
+  document.getElementById("km-slider").oninput = (e) => updateKm(parseFloat(e.target.value));
+
+  document.getElementById("zone-select").onchange = (e) => {
+    const [lat, lon] = e.target.value.split(",").map(Number);
+    state.selectedCoords = { lat, lon };
+    state.maps.preview.setView([lat, lon], 14);
+    state.layers.previewMarker.setLatLng([lat, lon]);
+  };
+
+  document.getElementById("btn-gps").onclick = () => {
+    if (!navigator.geolocation) {
+      setBanner("home-feedback", "error", "Tu navegador no soporta geolocalización.");
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(5));
+        const lon = Number(pos.coords.longitude.toFixed(5));
+        if (lat < -34.72 || lat > -34.50 || lon < -58.56 || lon > -58.32) {
+          setBanner("home-feedback", "info", "<span>Tu GPS está fuera de CABA; mantenemos el parque seleccionado para pruebas.</span>");
+          return;
+        }
+        state.selectedCoords = { lat, lon };
+        state.maps.preview.setView([lat, lon], 14);
+        state.layers.previewMarker.setLatLng([lat, lon]);
+        setBanner("home-feedback", "info", "<span>Ubicación GPS fijada localmente (On-Device).</span>");
+      },
+      () => setBanner("home-feedback", "error", "No pudimos acceder al GPS; podés elegir un parque de la lista.")
+    );
+  };
+
+  ["opt-shade", "opt-elev"].forEach((id) => {
+    const inp = document.getElementById(id);
+    inp.onchange = () => inp.parentElement.classList.toggle("active", inp.checked);
+  });
+
+  document.getElementById("btn-suggest").onclick = requestSuggestedRoute;
+  document.getElementById("btn-back-home").onclick = () => showScreen("screen-home");
+  document.getElementById("btn-recalc").onclick = () => showScreen("screen-home");
+  document.getElementById("btn-start-run").onclick = startRunMode;
+  document.getElementById("btn-view-history").onclick = async () => {
+    await loadHistory();
+    showScreen("screen-summary");
+  };
+
+  document.getElementById("btn-pause-run").onclick = () => {
+    if (state.screenLocked) return;
+    state.runPaused = !state.runPaused;
+    document.getElementById("btn-pause-run").textContent = state.runPaused ? "▶" : "⏸";
+  };
+
+  document.getElementById("btn-lock-screen").onclick = () => {
+    state.screenLocked = !state.screenLocked;
+    document.getElementById("btn-lock-screen").textContent = state.screenLocked ? "Unlock" : "Lock";
+    document.getElementById("btn-pause-run").style.opacity = state.screenLocked ? "0.4" : "1";
+    document.getElementById("btn-finish-run").style.opacity = state.screenLocked ? "0.4" : "1";
+  };
+
+  document.getElementById("btn-finish-run").onclick = () => {
+    if (state.screenLocked) return;
+    finishRunMode();
+  };
+
+  document.querySelectorAll(".rpe-btn").forEach((btn) => {
+    btn.onclick = () => {
+      document.querySelectorAll(".rpe-btn").forEach((b) => b.classList.remove("selected"));
+      btn.classList.add("selected");
+      state.selectedRpe = Number(btn.dataset.rpe);
+    };
+  });
+
+  document.getElementById("btn-save-session").onclick = saveSession;
+  document.getElementById("btn-new-route").onclick = () => showScreen("screen-home");
+}
+
+window.addEventListener("DOMContentLoaded", () => {
+  initPreviewMap();
+  bindEvents();
+  loadWeather();
+  loadHistory();
+});

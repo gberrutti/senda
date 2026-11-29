@@ -1,0 +1,10 @@
+{
+  "name": "Senda — Running Bioclimático CABA",
+  "short_name": "Senda",
+  "description": "Ruteo geoespacial adaptativo con sombra, arbolado y prescripción IA en Buenos Aires.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF8F5",
+  "theme_color": "#264335",
+  "lang": "es-AR"
+}
