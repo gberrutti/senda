@@ -325,10 +325,12 @@ function startRunMode() {
   }, 100);
 
   if (state.runTimer) clearInterval(state.runTimer);
+  const [pMin, pSec] = (route.ai_prescription.target_pace_min_km || "05:20").split(":").map(Number);
+  const targetPaceSec = (pMin || 5) * 60 + (pSec || 20);
+
   state.runTimer = setInterval(() => {
     if (state.runPaused) return;
     const simulate = document.getElementById("opt-simulate-gps").checked;
-    state.runElapsedSec += simulate ? 18 : 1; // Simulador acelera 18x para demo fluida
 
     if (simulate) {
       const coords = route.coordinates;
@@ -336,28 +338,35 @@ function startRunMode() {
         const prev = coords[state.simIndex];
         state.simIndex++;
         const next = coords[state.simIndex];
+        const deltaKm = haversineMeters(prev, next) / 1000;
         state.recordedTrack.push(next);
-        state.runDistanceKm += haversineMeters(prev, next) / 1000;
+        state.runDistanceKm += deltaKm;
+        // Simula tiempo coherente con el ritmo sugerido (+/- 3% variación natural)
+        const jitter = 0.97 + Math.random() * 0.06;
+        state.runElapsedSec += Math.max(12, Math.round(deltaKm * targetPaceSec * jitter));
         state.layers.runRunnerMarker.setLatLng(next);
       } else {
         state.runDistanceKm = route.exact_distance_km;
         finishRunMode();
         return;
       }
-    } else if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const pt = [pos.coords.latitude, pos.coords.longitude];
-          const last = state.recordedTrack[state.recordedTrack.length - 1];
-          const delta = haversineMeters(last, pt);
-          if (delta >= 5) {
-            state.recordedTrack.push(pt);
-            state.runDistanceKm += delta / 1000;
-            state.layers.runRunnerMarker.setLatLng(pt);
-          }
-        },
-        () => {}
-      );
+    } else {
+      state.runElapsedSec += 1;
+      if (navigator.geolocation) {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            const pt = [pos.coords.latitude, pos.coords.longitude];
+            const last = state.recordedTrack[state.recordedTrack.length - 1];
+            const delta = haversineMeters(last, pt);
+            if (delta >= 5) {
+              state.recordedTrack.push(pt);
+              state.runDistanceKm += delta / 1000;
+              state.layers.runRunnerMarker.setLatLng(pt);
+            }
+          },
+          () => {}
+        );
+      }
     }
 
     const displayKm = Math.min(route.exact_distance_km, state.runDistanceKm);

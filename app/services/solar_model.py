@@ -70,8 +70,8 @@ def compute_solar_position(dt: datetime) -> SolarState:
     decl_rad = math.radians(decl_deg)
     lat_rad = math.radians(CABA_LAT_DEG)
 
-    # Mediodía solar en Buenos Aires (UTC-3, longitud -58.38 -> ~12:53 local)
-    solar_noon = 12.0 + (45.0 - abs(CABA_LON_DEG)) / 15.0  # ~12.89 h
+    # Mediodía solar en Buenos Aires (UTC-3 = meridiano -45°; CABA está al oeste en -58.38° -> ~12:53 local)
+    solar_noon = 12.0 + (abs(CABA_LON_DEG) - 45.0) / 15.0  # ~12.89 h
     hour_angle_rad = math.radians(15.0 * (hour_local - solar_noon))
 
     sin_elev = (
