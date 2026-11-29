@@ -139,17 +139,21 @@ async def health_check():
 
 
 @app.get("/api/v1/weather", response_model=SmnWeather, tags=["Clima SMN"])
-async def get_current_weather(refresh: bool = Query(default=False)):
-    return await weather_service.get_weather(force_refresh=refresh)
+async def get_current_weather(
+    lat: float = Query(default=-34.6037, ge=-55.5, le=-21.5),
+    lon: float = Query(default=-58.3816, ge=-74.0, le=-53.0),
+    refresh: bool = Query(default=False),
+):
+    return await weather_service.get_weather(lat=lat, lon=lon, force_refresh=refresh)
 
 
 @app.get("/api/v1/geocode", tags=["Ruteo Bioclimático"])
 async def geocode_address(q: str = Query(..., min_length=3, max_length=100)):
-    """Busca cualquier calle, esquina, barrio o parque dentro de CABA vía OpenStreetMap Nominatim."""
+    """Busca cualquier calle, esquina, barrio, parque o ciudad en Argentina vía OpenStreetMap Nominatim."""
     if contains_prompt_injection(q):
         telemetry.record_owasp_block()
         raise HTTPException(status_code=400, detail="Consulta rechazada por filtro de seguridad OWASP LLM01.")
-    results = await osm_router.geocode_caba(q)
+    results = await osm_router.geocode_argentina(q)
     return {"query": q, "results": results}
 
 
@@ -201,8 +205,11 @@ async def suggest_route(
     if payload.last_rpe is None and profile and profile.last_rpe is not None:
         payload = payload.model_copy(update={"last_rpe": profile.last_rpe})
 
-    # Paso 2: Clima SMN cacheado
-    weather = await weather_service.get_weather()
+    # Paso 2: Clima SMN oficial de la estación más cercana al punto GPS del corredor
+    weather = await weather_service.get_weather(
+        lat=payload.start_coords.lat,
+        lon=payload.start_coords.lon,
+    )
 
     # Paso 3: Ruteo real sobre calles/senderos OSM desde el punto GPS exacto + Caché H3
     route = await routing_engine.suggest_route_async(payload, weather, osm_router)

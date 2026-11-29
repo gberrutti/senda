@@ -12,7 +12,7 @@
 <body>
   <!-- Barra superior técnica de verificación docente -->
   <div class="top-audit-bar">
-    <span class="brand-mini">SENDA · CABA v2.0</span>
+    <span class="brand-mini">SENDA · ARGENTINA v2.0</span>
     <div class="audit-links">
       <a href="/telemetry" target="_blank" rel="noopener">Telemetría</a>
       <a href="/docs" target="_blank" rel="noopener">Swagger API</a>
@@ -40,22 +40,23 @@
           id="address-search"
           class="search-pill"
           type="text"
-          placeholder="Buscá calle, esquina o barrio en CABA..."
-          aria-label="Buscar dirección o barrio en CABA"
+          placeholder="Buscá calle, parque o ciudad en Argentina..."
+          aria-label="Buscar dirección, parque o ciudad en Argentina"
         />
-        <button id="btn-search-addr" class="icon-btn-48" type="button" title="Buscar dirección en CABA">🔍</button>
+        <button id="btn-search-addr" class="icon-btn-48" type="button" title="Buscar dirección en Argentina">🔍</button>
         <button id="btn-gps" class="icon-btn-48 gps-accent" type="button" title="Usar mi ubicación GPS actual">📍</button>
       </div>
       <div id="search-results" class="search-results"></div>
 
-      <div class="park-chips" aria-label="Atajos de parques en CABA">
+      <div class="park-chips" aria-label="Atajos de parques y ciudades">
         <button class="park-chip active" data-coords="-34.5665,-58.4195" type="button">Palermo</button>
         <button class="park-chip" data-coords="-34.6064,-58.4357" type="button">Centenario</button>
         <button class="park-chip" data-coords="-34.6095,-58.3565" type="button">Costanera</button>
         <button class="park-chip" data-coords="-34.5835,-58.4020" type="button">Recoleta</button>
         <button class="park-chip" data-coords="-34.6358,-58.4426" type="button">Chacabuco</button>
-        <button class="park-chip" data-coords="-34.5504,-58.4796" type="button">Saavedra</button>
-        <button class="park-chip" data-coords="-34.5589,-58.4494" type="button">Belgrano</button>
+        <button class="park-chip" data-coords="-27.3622,-55.8878" type="button">Posadas</button>
+        <button class="park-chip" data-coords="-31.4304,-64.1755" type="button">Córdoba</button>
+        <button class="park-chip" data-coords="-32.9577,-60.6584" type="button">Rosario</button>
       </div>
 
       <div id="origin-hint" class="origin-hint">📍 Punto de partida: <strong>Bosques de Palermo</strong> · Tocá el mapa o usá tu GPS</div>

@@ -12,15 +12,15 @@ import certifi
 import httpx
 
 from app.schemas import SmnWeather
+from app.services.caba_network import haversine_m
 from app.services.solar_model import BUENOS_AIRES_TZ
 
 logger = logging.getLogger("senda.weather")
 
 SMN_WEATHER_URL = "https://ws.smn.gob.ar/map_items/weather"
-OPEN_METEO_CABA_URL = (
+OPEN_METEO_BASE_URL = (
     "https://api.open-meteo.com/v1/forecast"
-    "?latitude=-34.6037&longitude=-58.3816"
-    "&current=temperature_2m,relative_humidity_2m,apparent_temperature,cloud_cover,wind_speed_10m,weather_code"
+    "?current=temperature_2m,relative_humidity_2m,apparent_temperature,cloud_cover,wind_speed_10m,weather_code"
     "&timezone=America%2FArgentina%2FBuenos_Aires"
 )
 
@@ -50,12 +50,13 @@ def _evaluate_alert(feels_like: float, wind_kmh: float, condition: str) -> str:
 
 
 class WeatherService:
-    """Consulta el feed público del SMN cada 30 min con respaldo abierto y degradación segura."""
+    """Consulta el feed público nacional del SMN (estación más cercana a lat/lon) con caché de 30 min."""
 
     def __init__(self, cache_ttl_sec: int = 1800) -> None:
         self.cache_ttl_sec = cache_ttl_sec
-        self._cached: Optional[SmnWeather] = None
-        self._expires_at: float = 0.0
+        self._smn_stations: list[dict] = []
+        self._smn_expires_at: float = 0.0
+        self._point_cache: dict[str, tuple[float, SmnWeather]] = {}
         self._ssl_ctx = ssl.create_default_context(cafile=certifi.where())
 
     def default_fallback(self) -> SmnWeather:
@@ -68,60 +69,80 @@ class WeatherService:
             cloud_cover_pct=20,
             condition="Algo nublado con sol",
             alert="NONE",
-            source="SMN CABA (Respaldo Local)",
+            source="SMN Argentina (Respaldo Local)",
             weather_mode="FALLBACK",
             updated_at=now_iso,
         )
 
-    async def get_weather(self, force_refresh: bool = False) -> SmnWeather:
+    async def get_weather(
+        self,
+        lat: float = -34.6037,
+        lon: float = -58.3816,
+        force_refresh: bool = False,
+    ) -> SmnWeather:
         now = time.time()
-        if not force_refresh and self._cached and now < self._expires_at:
-            return self._cached.model_copy(update={"weather_mode": "CACHED"})
+        # Cuantizamos a grilla regional (~10 km) para maximizar cache hits sin repetir consultas
+        point_key = f"{round(lat, 1):.1f},{round(lon, 1):.1f}"
+        cached = self._point_cache.get(point_key)
+        if not force_refresh and cached and now < cached[0]:
+            return cached[1].model_copy(update={"weather_mode": "CACHED"})
 
-        # 1. Intentar API oficial pública del Servicio Meteorológico Nacional (SMN)
-        smn_data = await self._fetch_smn()
+        # 1. Intentar API oficial pública del Servicio Meteorológico Nacional (toda Argentina)
+        smn_data = await self._fetch_smn_nearest(lat, lon, force_refresh=force_refresh)
         if smn_data is not None:
-            self._cached = smn_data
-            self._expires_at = now + self.cache_ttl_sec
+            self._point_cache[point_key] = (now + self.cache_ttl_sec, smn_data)
             return smn_data
 
-        # 2. Respaldo abierto gratuito (Open-Meteo) si SMN bloquea IPs cloud o cae
-        om_data = await self._fetch_open_meteo()
+        # 2. Respaldo abierto gratuito (Open-Meteo para la coordenada exacta)
+        om_data = await self._fetch_open_meteo(lat, lon)
         if om_data is not None:
-            self._cached = om_data
-            self._expires_at = now + self.cache_ttl_sec
+            self._point_cache[point_key] = (now + self.cache_ttl_sec, om_data)
             return om_data
 
         # 3. Último dato válido en caché o fallback determinístico
-        if self._cached is not None:
-            return self._cached.model_copy(update={"weather_mode": "CACHED"})
+        if cached is not None:
+            return cached[1].model_copy(update={"weather_mode": "CACHED"})
         fallback = self.default_fallback()
-        self._cached = fallback
-        self._expires_at = now + 300
+        self._point_cache[point_key] = (now + 300, fallback)
         return fallback
 
-    async def _fetch_smn(self) -> Optional[SmnWeather]:
+    async def _fetch_smn_nearest(
+        self, lat: float, lon: float, force_refresh: bool = False
+    ) -> Optional[SmnWeather]:
         try:
-            async with httpx.AsyncClient(timeout=3.5, verify=self._ssl_ctx) as client:
-                resp = await client.get(
-                    SMN_WEATHER_URL,
-                    headers={"User-Agent": "SendaRunningCABA/2.0 (UTN-FRBA)"},
-                )
-                resp.raise_for_status()
-                items = resp.json()
+            now = time.time()
+            if force_refresh or not self._smn_stations or now >= self._smn_expires_at:
+                async with httpx.AsyncClient(timeout=4.0, verify=self._ssl_ctx) as client:
+                    resp = await client.get(
+                        SMN_WEATHER_URL,
+                        headers={"User-Agent": "SendaRunningAR/2.0 (UTN-FRBA)"},
+                    )
+                    resp.raise_for_status()
+                    items = resp.json()
+                if isinstance(items, list) and items:
+                    self._smn_stations = items
+                    self._smn_expires_at = now + self.cache_ttl_sec
 
-            target = None
-            for item in items:
-                name = str(item.get("name", "")).lower()
-                prov = str(item.get("province", "")).lower()
-                if "capital federal" in name or "aeroparque" in name or "ciudad autónoma" in prov:
-                    target = item
-                    break
+            # Elegir la estación oficial SMN más cercana a (lat, lon)
+            best_item = None
+            best_dist = float("inf")
+            for item in self._smn_stations:
+                try:
+                    s_lat = float(item.get("lat"))
+                    s_lon = float(item.get("lon"))
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(item.get("weather"), dict):
+                    continue
+                d = haversine_m(lat, lon, s_lat, s_lon)
+                if d < best_dist:
+                    best_dist = d
+                    best_item = item
 
-            if not target or not isinstance(target.get("weather"), dict):
+            if not best_item:
                 return None
 
-            w = target["weather"]
+            w = best_item["weather"]
             temp = float(w.get("temp", 24.0))
             st_raw = w.get("st")
             feels_like = float(st_raw) if st_raw is not None else temp
@@ -131,6 +152,10 @@ class WeatherService:
             cloud = 80 if "nubl" in cond.lower() or "cubier" in cond.lower() else (45 if "parcial" in cond.lower() else 15)
             alert = _evaluate_alert(feels_like, wind, cond)
 
+            st_name = best_item.get("name", "Argentina")
+            st_prov = best_item.get("province", "")
+            label = f"{st_name}, {st_prov}" if st_prov and st_prov.lower() not in st_name.lower() else st_name
+
             return SmnWeather(
                 temp_c=round(temp, 1),
                 feels_like_c=round(feels_like, 1),
@@ -139,7 +164,7 @@ class WeatherService:
                 cloud_cover_pct=cloud,
                 condition=cond,
                 alert=alert,
-                source=f"SMN Oficial ({target.get('name', 'CABA')})",
+                source=f"SMN Oficial ({label})",
                 weather_mode="LIVE",
                 updated_at=datetime.now(BUENOS_AIRES_TZ).isoformat(timespec="seconds"),
             )
@@ -147,10 +172,11 @@ class WeatherService:
             logger.warning("SMN live fetch unavailable (%s); trying open fallback.", exc)
             return None
 
-    async def _fetch_open_meteo(self) -> Optional[SmnWeather]:
+    async def _fetch_open_meteo(self, lat: float, lon: float) -> Optional[SmnWeather]:
         try:
+            url = f"{OPEN_METEO_BASE_URL}&latitude={lat:.4f}&longitude={lon:.4f}"
             async with httpx.AsyncClient(timeout=3.5, verify=self._ssl_ctx) as client:
-                resp = await client.get(OPEN_METEO_CABA_URL)
+                resp = await client.get(url)
                 resp.raise_for_status()
                 cur = resp.json().get("current", {})
 
@@ -171,7 +197,7 @@ class WeatherService:
                 cloud_cover_pct=max(0, min(100, cloud)),
                 condition=cond,
                 alert=alert,
-                source="Open-Meteo CABA (Respaldo SMN)",
+                source="Open-Meteo Local (Respaldo SMN)",
                 weather_mode="LIVE",
                 updated_at=datetime.now(BUENOS_AIRES_TZ).isoformat(timespec="seconds"),
             )

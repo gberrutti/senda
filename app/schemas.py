@@ -22,8 +22,8 @@ class RunnerLevel(str, Enum):
 
 
 class Coords(BaseModel):
-    lat: float = Field(..., ge=-34.72, le=-34.50, description="Latitud dentro de CABA")
-    lon: float = Field(..., ge=-58.56, le=-58.32, description="Longitud dentro de CABA")
+    lat: float = Field(..., ge=-55.5, le=-21.5, description="Latitud dentro de la República Argentina")
+    lon: float = Field(..., ge=-74.0, le=-53.0, description="Longitud dentro de la República Argentina")
 
 
 class RouteSuggestRequest(BaseModel):

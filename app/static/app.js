@@ -115,6 +115,10 @@ function createOsmMap(elementId, center, zoom = 14) {
   return map;
 }
 
+function isInArgentina(lat, lon) {
+  return lat >= -55.5 && lat <= -21.5 && lon >= -74.0 && lon <= -53.0;
+}
+
 function setOriginPoint(lat, lon, labelText) {
   state.selectedCoords = { lat: Number(lat.toFixed(5)), lon: Number(lon.toFixed(5)) };
   if (state.maps.preview && state.layers.previewMarker) {
@@ -125,6 +129,7 @@ function setOriginPoint(lat, lon, labelText) {
   if (hint) {
     hint.innerHTML = `📍 Partida: <strong>${labelText}</strong> (${state.selectedCoords.lat}, ${state.selectedCoords.lon})`;
   }
+  loadWeather(state.selectedCoords.lat, state.selectedCoords.lon);
 }
 
 function initPreviewMap() {
@@ -140,8 +145,8 @@ function initPreviewMap() {
 
   state.maps.preview.on("click", (ev) => {
     const { lat: cLat, lng: cLon } = ev.latlng;
-    if (cLat < -34.72 || cLat > -34.50 || cLon < -58.56 || cLon > -58.32) {
-      setBanner("home-feedback", "error", "Seleccioná un punto dentro de la Ciudad Autónoma de Buenos Aires (CABA).");
+    if (!isInArgentina(cLat, cLon)) {
+      setBanner("home-feedback", "error", "Seleccioná un punto dentro de la República Argentina.");
       return;
     }
     setBanner("home-feedback", null, "");
@@ -150,10 +155,10 @@ function initPreviewMap() {
   });
 }
 
-/* ==================== CLIMA EN VIVO SMN ==================== */
-async function loadWeather() {
+/* ==================== CLIMA EN VIVO SMN (ESTACIÓN MÁS CERCANA) ==================== */
+async function loadWeather(lat = state.selectedCoords.lat, lon = state.selectedCoords.lon) {
   try {
-    const resp = await fetch("/api/v1/weather");
+    const resp = await fetch(`/api/v1/weather?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`);
     if (!resp.ok) throw new Error("SMN offline");
     const w = await resp.json();
     const strip = document.getElementById("weather-strip");
@@ -165,7 +170,7 @@ async function loadWeather() {
     document.getElementById("weather-sub").textContent = `Humedad ${w.humidity_pct}% · Viento ${w.wind_kmh} km/h · ${w.source}`;
     document.getElementById("weather-badge").textContent = w.alert !== "NONE" ? `ALERTA ${w.alert}` : w.weather_mode;
   } catch {
-    document.getElementById("weather-main").textContent = "Clima CABA en modo respaldo";
+    document.getElementById("weather-main").textContent = "Clima en modo respaldo";
     document.getElementById("weather-sub").textContent = "Sin conexión al feed SMN; el ruteo local sigue operativo.";
   }
 }
@@ -547,10 +552,10 @@ function bindEvents() {
     const q = document.getElementById("address-search").value.trim();
     const box = document.getElementById("search-results");
     if (q.length < 3) {
-      setBanner("home-feedback", "error", "Escribí al menos 3 letras de una calle, esquina o barrio en CABA.");
+      setBanner("home-feedback", "error", "Escribí al menos 3 letras de una calle, parque o ciudad de Argentina.");
       return;
     }
-    setBanner("home-feedback", "info", "<span>Buscando dirección en OpenStreetMap CABA...</span>");
+    setBanner("home-feedback", "info", "<span>Buscando ubicación en OpenStreetMap Argentina...</span>");
     try {
       const resp = await fetch(`/api/v1/geocode?q=${encodeURIComponent(q)}`);
       if (!resp.ok) throw new Error("No se pudo buscar la dirección.");
@@ -558,7 +563,7 @@ function bindEvents() {
       setBanner("home-feedback", null, "");
       if (!data.results || !data.results.length) {
         box.className = "search-results";
-        setBanner("home-feedback", "error", "No encontramos esa dirección dentro de CABA. Probá con calle y altura o barrio.");
+        setBanner("home-feedback", "error", "No encontramos esa dirección en Argentina. Probá agregando la ciudad o provincia.");
         return;
       }
       box.innerHTML = data.results
@@ -599,15 +604,15 @@ function bindEvents() {
       (pos) => {
         const lat = Number(pos.coords.latitude.toFixed(5));
         const lon = Number(pos.coords.longitude.toFixed(5));
-        if (lat < -34.72 || lat > -34.50 || lon < -58.56 || lon > -58.32) {
-          setBanner("home-feedback", "info", "<span>Tu GPS está fuera de CABA; podés tocar cualquier punto del mapa o buscar una calle porteña.</span>");
+        if (!isInArgentina(lat, lon)) {
+          setBanner("home-feedback", "info", "<span>Tu GPS está fuera de Argentina; podés tocar cualquier punto del mapa o buscar una ciudad argentina.</span>");
           return;
         }
         document.querySelectorAll(".park-chip").forEach((c) => c.classList.remove("active"));
         setOriginPoint(lat, lon, "Mi ubicación GPS");
-        setBanner("home-feedback", "info", "<span>✓ Punto de partida fijado con tu GPS actual (On-Device).</span>");
+        setBanner("home-feedback", "info", "<span>✓ Punto de partida y clima SMN fijados en tu GPS actual (On-Device).</span>");
       },
-      () => setBanner("home-feedback", "error", "No diste permiso de GPS; podés buscar tu calle o tocar el mapa.")
+      () => setBanner("home-feedback", "error", "No diste permiso de GPS; podés buscar tu ciudad/calle o tocar el mapa.")
     );
   };
 

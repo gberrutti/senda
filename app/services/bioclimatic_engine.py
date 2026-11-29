@@ -327,7 +327,7 @@ class BioclimaticRoutingEngine:
         weather: SmnWeather,
         osm_router,
     ) -> ComputedRouteResult:
-        """Camino online con geometría real calle-por-calle (OSRM Foot) + Caché Geoespacial H3."""
+        """Camino online con geometría real calle-por-calle (OSRM Foot) en TODA Argentina + Caché H3."""
         t0 = time.perf_counter()
         if not self.weight_layers:
             self.precompute_all_quadrants(weather)
@@ -337,15 +337,28 @@ class BioclimaticRoutingEngine:
             if req.timestamp
             else datetime.now(BUENOS_AIRES_TZ)
         )
-        solar = compute_solar_position(dt)
-        hub = self.resolve_nearest_hub(req.start_coords.lat, req.start_coords.lon)
-        layer = self.weight_layers[f"geo:weights:{hub.h3_quadrant}:{solar.slot}"]
+        lat = req.start_coords.lat
+        lon = req.start_coords.lon
+        solar = compute_solar_position(dt, lat=lat, lon=lon)
+
+        # Detectar si está en CABA (usa capa precomputada H3) o en otra provincia de Argentina
+        in_caba = (-34.72 <= lat <= -34.50) and (-58.56 <= lon <= -58.32)
+        if in_caba:
+            hub = self.resolve_nearest_hub(lat, lon)
+            h3_quadrant = hub.h3_quadrant
+            crowd = self.weight_layers[f"geo:weights:{hub.h3_quadrant}:{solar.slot}"].crowd
+            hub_slug = hub.hub_id
+        else:
+            # Cuadrante espacial dinámico para cualquier localidad de Argentina (ej. Posadas, Misiones)
+            h3_quadrant = f"h3_ar_{abs(int(round(lat * 100)))}s_{abs(int(round(lon * 100)))}w"
+            crowd = self.infer_crowd(solar.slot, weather, dt)
+            hub_slug = "ar"
 
         # Cuantizamos origen GPS a grilla de ~200m para compartir caché entre corredores cercanos
-        q_lat = round(req.start_coords.lat * 500) / 500.0
-        q_lon = round(req.start_coords.lon * 500) / 500.0
+        q_lat = round(lat * 500) / 500.0
+        q_lon = round(lon * 500) / 500.0
         base_key = self._route_cache_key(
-            hub.h3_quadrant,
+            h3_quadrant,
             solar.slot,
             req.target_distance_km,
             req.require_elevation,
@@ -381,11 +394,11 @@ class BioclimaticRoutingEngine:
 
         # 2. Trazar circuito circular real por calles/senderos OSM desde el punto GPS exacto
         snapped = await osm_router.compute_street_snapped_loop(
-            start_lat=req.start_coords.lat,
-            start_lon=req.start_coords.lon,
+            start_lat=lat,
+            start_lon=lon,
             target_km=req.target_distance_km,
             require_elevation=req.require_elevation,
-            avoid_crowd=layer.crowd.level == "HIGH",
+            avoid_crowd=crowd.level == "HIGH",
             high_wind=weather.wind_kmh >= 30.0,
             solar=solar,
             cloud_cover_pct=weather.cloud_cover_pct,
@@ -394,9 +407,9 @@ class BioclimaticRoutingEngine:
         if snapped is not None:
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             res = ComputedRouteResult(
-                route_id=f"rt_osm_{hub.hub_id}_{solar.slot.lower()[:4]}_{int(round(snapped.exact_distance_km * 10))}",
+                route_id=f"rt_osm_{hub_slug}_{solar.slot.lower()[:4]}_{int(round(snapped.exact_distance_km * 10))}",
                 zone_name=snapped.anchor_name,
-                h3_quadrant=hub.h3_quadrant,
+                h3_quadrant=h3_quadrant,
                 bioclimatic_slot=solar.slot,
                 solar_elevation_deg=solar.elevation_deg,
                 geo_cache_status="PRECOMPUTED_MLD_HIT",
@@ -406,7 +419,7 @@ class BioclimaticRoutingEngine:
                 shade_coverage_pct=snapped.shade_coverage_pct,
                 tree_lined_ratio_pct=snapped.tree_lined_ratio_pct,
                 surface_mix=snapped.surface_mix,
-                crowd_inference=layer.crowd,
+                crowd_inference=crowd,
                 coordinates=snapped.coordinates,
                 segments=snapped.segments,
                 street_names=snapped.street_summary,
@@ -414,8 +427,35 @@ class BioclimaticRoutingEngine:
             self.route_cache[cache_key] = (now + self.geo_cache_ttl_sec, res)
             return res
 
-        # 3. Fallback determinístico local si no hay red hacia OSRM externo
-        fallback = self.suggest_route(req, weather)
+        # 3. Fallback determinístico local: en CABA usa el grafo local; en otra provincia traza loop local (nunca manda a Palermo!)
+        if in_caba:
+            fallback = self.suggest_route(req, weather)
+        else:
+            radius_m = max(180.0, (req.target_distance_km * 1000.0) / (2 * math.pi))
+            local_coords = []
+            for deg in range(0, 361, 30):
+                rad = math.radians(deg)
+                d_lat = (radius_m * math.cos(rad)) / 111320.0
+                d_lon = (radius_m * math.sin(rad)) / (111320.0 * math.cos(math.radians(lat)))
+                local_coords.append([round(lat + d_lat, 6), round(lon + d_lon, 6)])
+            fallback = ComputedRouteResult(
+                route_id=f"rt_local_{hub_slug}_{int(round(req.target_distance_km * 10))}",
+                zone_name="Circuito Local (Respaldo Offline)",
+                h3_quadrant=h3_quadrant,
+                bioclimatic_slot=solar.slot,
+                solar_elevation_deg=solar.elevation_deg,
+                geo_cache_status="PRECOMPUTED_MLD_HIT",
+                routing_latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                exact_distance_km=round(req.target_distance_km, 2),
+                elevation_gain_m=int(round(req.target_distance_km * (12 if req.require_elevation else 6))),
+                shade_coverage_pct=72,
+                tree_lined_ratio_pct=70,
+                surface_mix="Sendero / Vereda local (100%)",
+                crowd_inference=crowd,
+                coordinates=local_coords,
+                segments=[],
+                street_names=[],
+            )
         self.route_cache[cache_key] = (now + self.geo_cache_ttl_sec, fallback)
         return fallback
 

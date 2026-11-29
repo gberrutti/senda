@@ -62,6 +62,16 @@ CABA_GREEN_ANCHORS: tuple[GreenAnchor, ...] = (
     GreenAnchor("Plaza Irlanda",                        -34.6143, -58.4581, 0.87, 25.0, 260, "COMPACTED_EARTH", False, False),
     GreenAnchor("Parque Avellaneda",                    -34.6458, -58.4775, 0.90, 21.0, 620, "COMPACTED_EARTH", False, False),
     GreenAnchor("Corredor Arbolado Av. Pedro Goyena",   -34.6263, -58.4422, 0.89, 23.0, 350, "ASPHALT",         False, False),
+    # Corredores verdes y costaneras reales en otras provincias de Argentina
+    GreenAnchor("Costanera de Posadas y Parque Paraguayo (Misiones)", -27.3622, -55.8878, 0.90, 118.0, 900, "COMPACTED_EARTH", False, False),
+    GreenAnchor("Parque de la Ciudad — Posadas (Misiones)",           -27.3917, -55.9482, 0.92, 125.0, 750, "COMPACTED_EARTH", False, False),
+    GreenAnchor("Parque Nacional / Selva Iryapú — Iguazú (Misiones)", -25.6050, -54.5600, 0.96, 175.0, 900, "COMPACTED_EARTH", False, False),
+    GreenAnchor("Parque de las Naciones — Oberá (Misiones)",          -27.4820, -55.1255, 0.91, 298.0, 600, "COMPACTED_EARTH", False, False),
+    GreenAnchor("Parque Sarmiento (Córdoba)",                         -31.4304, -64.1755, 0.90, 415.0, 850, "COMPACTED_EARTH", False, False),
+    GreenAnchor("Parque de la Independencia (Rosario)",               -32.9577, -60.6584, 0.91, 32.0,  750, "COMPACTED_EARTH", False, False),
+    GreenAnchor("Parque General San Martín (Mendoza)",                -32.8902, -68.8758, 0.93, 815.0, 1100,"COMPACTED_EARTH", False, False),
+    GreenAnchor("Parque San Martín y Playa Grande (Mar del Plata)",   -38.0279, -57.5326, 0.84, 24.0,  650, "COMPACTED_EARTH", False, True),
+    GreenAnchor("Costanera Nahuel Huapi (Bariloche)",                 -41.1325, -71.3082, 0.88, 775.0, 800, "COMPACTED_EARTH", False, True),
 )
 
 
@@ -70,9 +80,9 @@ def _offset_latlon(lat: float, lon: float, dist_m: float, bearing_deg: float) ->
     rad = math.radians(bearing_deg)
     d_lat = (dist_m * math.cos(rad)) / 111320.0
     d_lon = (dist_m * math.sin(rad)) / (111320.0 * math.cos(math.radians(lat)))
-    # Acotar dentro del bounding box de CABA para no cruzar al Riachuelo/Río
-    new_lat = max(-34.695, min(-34.532, lat + d_lat))
-    new_lon = max(-58.528, min(-58.348, lon + d_lon))
+    # Acotar al territorio de la República Argentina
+    new_lat = max(-55.4, min(-21.6, lat + d_lat))
+    new_lon = max(-73.9, min(-53.1, lon + d_lon))
     return round(new_lat, 6), round(new_lon, 6)
 
 
@@ -131,12 +141,12 @@ def _build_loop_waypoints(
         pts.append((start_lat, start_lon))
         return pts
 
-    # El corredor sale desde cualquier dirección/GPS en CABA: sesgar el circuito hacia el parque cercano
+    # El corredor sale desde cualquier dirección/GPS en Argentina: sesgar el circuito hacia el parque cercano
     if anchor:
         main_bearing = compute_bearing_deg(start_lat, start_lon, anchor.lat, anchor.lon)
     else:
-        # Sin parque en rango inmediato: orientar hacia zona verde/norte arbolado
-        main_bearing = compute_bearing_deg(start_lat, start_lon, -34.585, -58.420)
+        # Sin ancla conocida en el radio inmediato: armar lazo balanceado hacia el norte/este desde su punto GPS
+        main_bearing = 35.0
 
     # Forma de lazo orgánico en 4 puntos (salida -> flanco izq -> ápice arbolado -> flanco der -> vuelta)
     w1 = _offset_latlon(start_lat, start_lon, radius_m * 1.10, (main_bearing - 34) % 360)
@@ -320,8 +330,13 @@ class OsmFootRouter:
             base_gain_per_km += 4.5
         elevation_gain = int(round((actual_m / 1000.0) * base_gain_per_km))
 
-        # Si el usuario pidió una distancia larga (> 1.45x del anillo del parque), podemos indicar vueltas o retornar la real
-        anchor_label = anchor.name if anchor else "Circuito Urbano Arbolado CABA"
+        # Si no hubo ancla local en el catálogo, nombrar con las calles principales reales del lugar
+        if anchor:
+            anchor_label = anchor.name
+        elif streets_seen:
+            anchor_label = f"Circuito Local ({streets_seen[0]})"
+        else:
+            anchor_label = "Circuito Peatonal Local"
 
         return SnappedOsmRoute(
             coordinates=coords,
@@ -336,24 +351,24 @@ class OsmFootRouter:
             router_source="OSM-OSRM-Foot" if "openstreetmap.de" in router_url else "OSRM-Foot",
         )
 
-    async def geocode_caba(self, query: str) -> list[dict]:
-        """Geocodificación gratuita en CABA vía OpenStreetMap Nominatim."""
+    async def geocode_argentina(self, query: str) -> list[dict]:
+        """Geocodificación gratuita en toda la República Argentina vía OpenStreetMap Nominatim."""
         clean_q = query.strip()
         if len(clean_q) < 3:
             return []
         params = {
-            "q": f"{clean_q}, Ciudad Autónoma de Buenos Aires, Argentina",
+            "q": clean_q,
+            "countrycodes": "ar",
             "format": "json",
-            "limit": 5,
-            "viewbox": "-58.54,-34.52,-58.33,-34.71",
-            "bounded": 1,
+            "limit": 6,
+            "addressdetails": 1,
         }
         try:
             async with httpx.AsyncClient(timeout=4.0, verify=self._ssl_ctx) as client:
                 resp = await client.get(
                     NOMINATIM_SEARCH_URL,
                     params=params,
-                    headers={"User-Agent": "SendaRunningCABA/2.0 (UTN-FRBA)"},
+                    headers={"User-Agent": "SendaRunningAR/2.0 (UTN-FRBA)"},
                 )
                 resp.raise_for_status()
                 items = resp.json()
@@ -361,7 +376,7 @@ class OsmFootRouter:
             for it in items:
                 lat = float(it["lat"])
                 lon = float(it["lon"])
-                if -34.72 <= lat <= -34.50 and -58.56 <= lon <= -58.32:
+                if -55.5 <= lat <= -21.5 and -74.0 <= lon <= -53.0:
                     parts = [p.strip() for p in str(it.get("display_name", "")).split(",")]
                     short_name = ", ".join(parts[:3])
                     results.append({"label": short_name, "lat": round(lat, 6), "lon": round(lon, 6)})

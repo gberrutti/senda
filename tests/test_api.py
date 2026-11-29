@@ -75,7 +75,7 @@ def test_route_suggest_and_session_tenancy_isolation():
         assert tel.json()["metrics"]["total_route_requests"] >= 2
 
 
-def test_out_of_caba_coords_rejected():
+def test_out_of_argentina_coords_rejected():
     with TestClient(app) as client:
         r = client.post(
             "/api/v1/routes/suggest",
@@ -86,3 +86,25 @@ def test_out_of_caba_coords_rejected():
             },
         )
         assert r.status_code == 422
+
+
+def test_misiones_local_route_never_redirects_to_palermo():
+    with TestClient(app) as client:
+        r = client.post(
+            "/api/v1/routes/suggest",
+            json={
+                "user_id": "usr_amigo_misiones",
+                "start_coords": {"lat": -27.3622, "lon": -55.8878},  # Posadas, Misiones
+                "target_distance_km": 5.0,
+                "prioritize_shade": True,
+                "timestamp": "2026-11-29T17:00:00-03:00",
+            },
+        )
+        assert r.status_code == 200
+        body = r.json()
+        # Debe quedar cerca de Posadas (-27.36, -55.88), jamás en Palermo (-34.56)
+        first_lat, first_lon = body["coordinates"][0]
+        assert -27.6 <= first_lat <= -27.1
+        assert -56.1 <= first_lon <= -55.6
+        assert "Palermo" not in body["zone_name"]
+        assert body["h3_quadrant"].startswith("h3_ar_")

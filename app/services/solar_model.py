@@ -58,8 +58,12 @@ def classify_solar_slot(dt: datetime) -> str:
     return "NOCHE"
 
 
-def compute_solar_position(dt: datetime) -> SolarState:
-    """Fórmula astronómica simplificada (Spencer/NOAA) para latitud/longitud de CABA."""
+def compute_solar_position(
+    dt: datetime,
+    lat: float = CABA_LAT_DEG,
+    lon: float = CABA_LON_DEG,
+) -> SolarState:
+    """Fórmula astronómica simplificada (Spencer/NOAA) para cualquier lat/lon de Argentina."""
     local_dt = dt.astimezone(BUENOS_AIRES_TZ)
     slot = classify_solar_slot(local_dt)
     day_of_year = local_dt.timetuple().tm_yday
@@ -68,10 +72,10 @@ def compute_solar_position(dt: datetime) -> SolarState:
     # Declinación solar en radianes
     decl_deg = 23.44 * math.sin(math.radians((360.0 / 365.0) * (day_of_year - 81)))
     decl_rad = math.radians(decl_deg)
-    lat_rad = math.radians(CABA_LAT_DEG)
+    lat_rad = math.radians(lat)
 
-    # Mediodía solar en Buenos Aires (UTC-3 = meridiano -45°; CABA está al oeste en -58.38° -> ~12:53 local)
-    solar_noon = 12.0 + (abs(CABA_LON_DEG) - 45.0) / 15.0  # ~12.89 h
+    # Mediodía solar local en Argentina (huso UTC-3 = meridiano -45° Oeste)
+    solar_noon = 12.0 + (abs(lon) - 45.0) / 15.0
     hour_angle_rad = math.radians(15.0 * (hour_local - solar_noon))
 
     sin_elev = (
