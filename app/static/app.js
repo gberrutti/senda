@@ -13,6 +13,7 @@ const state = {
   alternativeIndex: 0,
   abortController: null,
   runTimer: null,
+  geoWatchId: null,
   runPaused: false,
   screenLocked: false,
   runElapsedSec: 0,
@@ -375,8 +376,41 @@ function startRunMode() {
   }, 100);
 
   if (state.runTimer) clearInterval(state.runTimer);
+  if (state.geoWatchId !== null && navigator.geolocation) {
+    navigator.geolocation.clearWatch(state.geoWatchId);
+    state.geoWatchId = null;
+  }
+
   const [pMin, pSec] = (route.ai_prescription.target_pace_min_km || "05:20").split(":").map(Number);
   const targetPaceSec = (pMin || 5) * 60 + (pSec || 20);
+
+  // En modo GPS real (por defecto), usamos watchPosition continuo en el celular
+  if (!document.getElementById("opt-simulate-gps").checked && navigator.geolocation) {
+    state.recordedTrack = [];
+    state.geoWatchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        if (state.runPaused || document.getElementById("opt-simulate-gps").checked) return;
+        const pt = [pos.coords.latitude, pos.coords.longitude];
+        if (!state.recordedTrack.length) {
+          state.recordedTrack.push(pt);
+          state.layers.runRunnerMarker.setLatLng(pt);
+          state.maps.run.panTo(pt);
+          return;
+        }
+        const last = state.recordedTrack[state.recordedTrack.length - 1];
+        const delta = haversineMeters(last, pt);
+        // Filtrar ruido GPS (< 4 m) o saltos irreales (> 80 m)
+        if (delta >= 4 && delta <= 80) {
+          state.recordedTrack.push(pt);
+          state.runDistanceKm += delta / 1000;
+          state.layers.runRunnerMarker.setLatLng(pt);
+          state.maps.run.panTo(pt);
+        }
+      },
+      () => {},
+      { enableHighAccuracy: true, maximumAge: 2000, timeout: 10000 }
+    );
+  }
 
   state.runTimer = setInterval(() => {
     if (state.runPaused) return;
@@ -384,6 +418,7 @@ function startRunMode() {
 
     if (simulate) {
       const coords = route.coordinates;
+      if (!state.recordedTrack.length) state.recordedTrack.push(coords[0]);
       if (state.simIndex < coords.length - 1) {
         const prev = coords[state.simIndex];
         state.simIndex++;
@@ -391,9 +426,8 @@ function startRunMode() {
         const deltaKm = haversineMeters(prev, next) / 1000;
         state.recordedTrack.push(next);
         state.runDistanceKm += deltaKm;
-        // Simula tiempo coherente con el ritmo sugerido (+/- 3% variación natural)
         const jitter = 0.97 + Math.random() * 0.06;
-        state.runElapsedSec += Math.max(12, Math.round(deltaKm * targetPaceSec * jitter));
+        state.runElapsedSec += Math.max(10, Math.round(deltaKm * targetPaceSec * jitter));
         state.layers.runRunnerMarker.setLatLng(next);
       } else {
         state.runDistanceKm = route.exact_distance_km;
@@ -402,31 +436,18 @@ function startRunMode() {
       }
     } else {
       state.runElapsedSec += 1;
-      if (navigator.geolocation) {
-        navigator.geolocation.getCurrentPosition(
-          (pos) => {
-            const pt = [pos.coords.latitude, pos.coords.longitude];
-            const last = state.recordedTrack[state.recordedTrack.length - 1];
-            const delta = haversineMeters(last, pt);
-            if (delta >= 5) {
-              state.recordedTrack.push(pt);
-              state.runDistanceKm += delta / 1000;
-              state.layers.runRunnerMarker.setLatLng(pt);
-            }
-          },
-          () => {}
-        );
-      }
     }
 
-    const displayKm = Math.min(route.exact_distance_km, state.runDistanceKm);
+    const displayKm = simulate ? Math.min(route.exact_distance_km, state.runDistanceKm) : state.runDistanceKm;
     document.getElementById("live-km").textContent = displayKm.toFixed(2);
     document.getElementById("live-time").textContent = formatMMSS(state.runElapsedSec);
-    if (displayKm >= 0.08) {
+    if (displayKm >= 0.05) {
       const paceSec = Math.round(state.runElapsedSec / displayKm);
-      document.getElementById("live-pace").textContent = formatMMSS(Math.min(600, Math.max(210, paceSec)));
+      document.getElementById("live-pace").textContent = formatMMSS(Math.min(900, Math.max(180, paceSec)));
+    } else {
+      document.getElementById("live-pace").textContent = "--:--";
     }
-  }, 500);
+  }, 1000);
 }
 
 function finishRunMode() {
@@ -434,32 +455,49 @@ function finishRunMode() {
     clearInterval(state.runTimer);
     state.runTimer = null;
   }
+  if (state.geoWatchId !== null && navigator.geolocation) {
+    navigator.geolocation.clearWatch(state.geoWatchId);
+    state.geoWatchId = null;
+  }
   const route = state.currentRoute;
-  // Si terminó muy rápido en demo, tomamos los puntos de la ruta para mostrar ofuscación real
-  const fullTrack = state.recordedTrack.length >= 6 ? state.recordedTrack : route.coordinates;
+  const isSimulated = document.getElementById("opt-simulate-gps").checked;
+  const fullTrack = state.recordedTrack.length >= 4 ? state.recordedTrack : route.coordinates;
   const obf = obfuscateTrackOnDevice(fullTrack, 250);
   state.lastObfuscation = obf;
 
-  const finalKm = Math.max(0.5, Number((state.runDistanceKm > 0.3 ? state.runDistanceKm : route.exact_distance_km).toFixed(2)));
-  const finalSec = Math.max(60, state.runElapsedSec > 30 ? state.runElapsedSec : route.estimated_duration_min * 60);
-  const paceStr = formatMMSS(Math.round(finalSec / finalKm));
+  const realKm = Number(state.runDistanceKm.toFixed(2));
+  const finalKm = isSimulated ? Math.max(0.5, realKm) : realKm;
+  const finalSec = Math.max(1, state.runElapsedSec);
+  const paceStr = finalKm >= 0.05 ? formatMMSS(Math.round(finalSec / finalKm)) : "00:00";
 
   state.pendingSummary = {
-    distance_km: finalKm,
-    duration_sec: finalSec,
-    avg_pace_min_km: paceStr,
+    distance_km: Math.max(0.1, finalKm),
+    duration_sec: Math.max(30, finalSec),
+    avg_pace_min_km: paceStr === "00:00" ? route.ai_prescription.target_pace_min_km : paceStr,
     trimmed_points_count: obf.trimmedCount,
+    canSave: finalKm >= 0.1,
   };
 
   document.getElementById("goal-complete-block").style.display = "block";
   document.getElementById("history-only-header").style.display = "none";
-  document.getElementById("sum-km").textContent = `${finalKm.toFixed(1)} km`;
+  document.getElementById("sum-km").textContent = `${finalKm.toFixed(2)} km`;
   document.getElementById("sum-time").textContent = formatMMSS(finalSec);
   document.getElementById("sum-pace").textContent = paceStr;
   document.getElementById("privacy-trim-banner").textContent =
-    `🔒 Tu casa está protegida: recortamos 250 m al inicio y al final (${obf.trimmedCount} puntos borrados en tu dispositivo)`;
+    "🔒 Inicio y fin ocultos en un radio de 250 m para cuidar tu privacidad.";
 
-  setBanner("summary-feedback", null, "");
+  const saveBtn = document.getElementById("btn-save-session");
+  if (finalKm < 0.1) {
+    saveBtn.disabled = true;
+    setBanner(
+      "summary-feedback",
+      "info",
+      "<span>No se registró desplazamiento GPS (&lt; 100 m). Salí a correr con GPS activo o tildá 'Modo Demo' para simular.</span>"
+    );
+  } else {
+    saveBtn.disabled = false;
+    setBanner("summary-feedback", null, "");
+  }
   showScreen("screen-summary");
 
   if (!state.maps.summary) {
