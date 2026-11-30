@@ -79,6 +79,8 @@ class ComputedRouteResult:
     coordinates: list[list[float]]
     segments: list[RoutePoint]
     street_names: list[str] = None  # type: ignore[assignment]
+    safety_verified: bool = True
+    safety_note: str = "Ruta segura verificada: evita cementerios, villas y vías cerradas."
 
     def __post_init__(self) -> None:
         if self.street_names is None:
@@ -390,6 +392,8 @@ class BioclimaticRoutingEngine:
                 coordinates=base_res.coordinates,
                 segments=base_res.segments,
                 street_names=base_res.street_names,
+                safety_verified=base_res.safety_verified,
+                safety_note=base_res.safety_note,
             )
 
         # 2. Trazar circuito circular real por calles/senderos OSM desde el punto GPS exacto
@@ -423,6 +427,8 @@ class BioclimaticRoutingEngine:
                 coordinates=snapped.coordinates,
                 segments=snapped.segments,
                 street_names=snapped.street_summary,
+                safety_verified=snapped.safety_verified,
+                safety_note=snapped.safety_note,
             )
             self.route_cache[cache_key] = (now + self.geo_cache_ttl_sec, res)
             return res

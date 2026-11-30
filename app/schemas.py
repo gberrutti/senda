@@ -117,6 +117,8 @@ class RouteSuggestResponse(BaseModel):
     crowd_inference: CrowdInference
     smn_weather: SmnWeather
     ai_prescription: AiPrescription
+    safety_verified: bool = True
+    safety_note: str = "Ruta segura verificada: evita cementerios, villas y vías cerradas."
     street_names: list[str] = Field(default_factory=list)
     coordinates: list[list[float]]  # [[lat, lon], ...]
     segments: list[RoutePoint]

@@ -19,6 +19,11 @@ import httpx
 
 from app.schemas import RoutePoint
 from app.services.caba_network import compute_bearing_deg, haversine_m
+from app.services.safety_zones import (
+    audit_route_safety,
+    find_violated_zone,
+    push_point_outside_exclusions,
+)
 from app.services.solar_model import SolarState, estimate_edge_shade
 
 logger = logging.getLogger("senda.osm_router")
@@ -124,35 +129,42 @@ def _build_loop_waypoints(
     radius_m: float,
     anchor: Optional[GreenAnchor],
     anchor_dist_m: float,
+    bearing_offset_deg: float = 0.0,
 ) -> list[tuple[float, float]]:
     """Genera 4–5 waypoints circulares saliendo y volviendo al punto GPS exacto del usuario.
 
-    Si el usuario está dentro o muy cerca de un parque circular (como Parque Centenario),
-    rodea su perímetro real; si parte desde una calle cualquiera, extiende el lazo hacia
-    el espacio verde más arbolado cercano y regresa por calles paralelas.
+    Empuja todos los waypoints intermedios fuera de cementerios y zonas excluidas antes de
+    consultar OSRM, y soporta rotación de rumbo para re-ruteo automático de seguridad.
     """
-    if anchor and anchor_dist_m <= max(280.0, anchor.radius_m * 0.85):
+    if bearing_offset_deg == 0.0 and anchor and anchor_dist_m <= max(280.0, anchor.radius_m * 0.85):
         # El corredor ya está en el parque: armamos un anillo circular alrededor del centro del parque
         ring_r = max(210.0, min(radius_m, anchor.radius_m * 1.05 if radius_m < 480 else radius_m))
         start_bearing = compute_bearing_deg(anchor.lat, anchor.lon, start_lat, start_lon)
         pts = [(start_lat, start_lon)]
         for step in (72, 144, 216, 288):
-            pts.append(_offset_latlon(anchor.lat, anchor.lon, ring_r, (start_bearing + step) % 360))
+            raw_pt = _offset_latlon(anchor.lat, anchor.lon, ring_r, (start_bearing + step) % 360)
+            pts.append(push_point_outside_exclusions(raw_pt[0], raw_pt[1]))
         pts.append((start_lat, start_lon))
         return pts
 
     # El corredor sale desde cualquier dirección/GPS en Argentina: sesgar el circuito hacia el parque cercano
     if anchor:
-        main_bearing = compute_bearing_deg(start_lat, start_lon, anchor.lat, anchor.lon)
+        base_bearing = compute_bearing_deg(start_lat, start_lon, anchor.lat, anchor.lon)
     else:
-        # Sin ancla conocida en el radio inmediato: armar lazo balanceado hacia el norte/este desde su punto GPS
-        main_bearing = 35.0
+        base_bearing = 35.0
+    main_bearing = (base_bearing + bearing_offset_deg) % 360.0
 
-    # Forma de lazo orgánico en 4 puntos (salida -> flanco izq -> ápice arbolado -> flanco der -> vuelta)
-    w1 = _offset_latlon(start_lat, start_lon, radius_m * 1.10, (main_bearing - 34) % 360)
-    apex_dist = min(radius_m * 1.95, anchor_dist_m) if (anchor and anchor_dist_m < radius_m * 2.1) else radius_m * 1.85
-    w2 = (anchor.lat, anchor.lon) if (anchor and anchor_dist_m <= radius_m * 1.95 and anchor_dist_m >= radius_m * 0.7) else _offset_latlon(start_lat, start_lon, apex_dist, main_bearing)
-    w3 = _offset_latlon(start_lat, start_lon, radius_m * 1.10, (main_bearing + 36) % 360)
+    # Forma de lazo orgánico en 4 puntos (salida -> flanco izq -> ápice seguro -> flanco der -> vuelta)
+    w1_raw = _offset_latlon(start_lat, start_lon, radius_m * 1.10, (main_bearing - 34) % 360)
+    if bearing_offset_deg == 0.0 and anchor and (radius_m * 0.7 <= anchor_dist_m <= radius_m * 1.95):
+        w2_raw = (anchor.lat, anchor.lon)
+    else:
+        w2_raw = _offset_latlon(start_lat, start_lon, radius_m * 1.85, main_bearing)
+    w3_raw = _offset_latlon(start_lat, start_lon, radius_m * 1.10, (main_bearing + 36) % 360)
+
+    w1 = push_point_outside_exclusions(w1_raw[0], w1_raw[1])
+    w2 = push_point_outside_exclusions(w2_raw[0], w2_raw[1])
+    w3 = push_point_outside_exclusions(w3_raw[0], w3_raw[1])
     return [(start_lat, start_lon), w1, w2, w3, (start_lat, start_lon)]
 
 
@@ -184,6 +196,8 @@ class SnappedOsmRoute:
     street_summary: list[str]
     anchor_name: str
     router_source: str
+    safety_verified: bool = True
+    safety_note: str = "Ruta segura verificada: evita cementerios, villas y vías cerradas."
 
 
 class OsmFootRouter:
@@ -230,35 +244,78 @@ class OsmFootRouter:
         # Radio inicial en metros (ajustado por factor de grilla urbana porteña ~1.35)
         target_m = target_km * 1000.0
         radius_m = max(160.0, min(3800.0, target_m / 6.8))
+        start_zone = find_violated_zone(start_lat, start_lon)
+        start_zone_id = start_zone.zone_id if start_zone else None
 
-        waypoints = _build_loop_waypoints(start_lat, start_lon, radius_m, anchor, anchor_dist)
-        result = await self._query_osrm(waypoints)
-        if not result:
+        # Intentar hasta 4 orientaciones hasta hallar un circuito 100% libre de cementerios/zonas inseguras
+        chosen_route_obj = None
+        chosen_router_url = ""
+        chosen_coords: list[list[float]] = []
+        chosen_safe = False
+        avoided_list: list[str] = []
+
+        for rot_deg in (0.0, 90.0, -90.0, 180.0):
+            waypoints = _build_loop_waypoints(
+                start_lat, start_lon, radius_m, anchor, anchor_dist, bearing_offset_deg=rot_deg
+            )
+            result = await self._query_osrm(waypoints)
+            if not result:
+                continue
+
+            cand_obj, cand_url = result
+            cand_raw = cand_obj["geometry"]["coordinates"]
+            if len(cand_raw) < 4:
+                continue
+            cand_coords = [[round(pt[1], 6), round(pt[0], 6)] for pt in cand_raw]
+            cand_streets = [
+                (step.get("name") or "").strip()
+                for leg in cand_obj.get("legs", [])
+                for step in leg.get("steps", [])
+                if (step.get("name") or "").strip()
+            ]
+            is_safe, violations = audit_route_safety(cand_coords, cand_streets, allow_start_zone_id=start_zone_id)
+
+            if is_safe:
+                chosen_route_obj = cand_obj
+                chosen_router_url = cand_url
+                chosen_coords = cand_coords
+                chosen_safe = True
+                break
+            else:
+                avoided_list.extend(v for v in violations if v not in avoided_list)
+                if chosen_route_obj is None:
+                    chosen_route_obj, chosen_router_url, chosen_coords = cand_obj, cand_url, cand_coords
+
+        if chosen_route_obj is None:
             return None
 
-        route_obj, router_url = result
+        route_obj = chosen_route_obj
+        router_url = chosen_router_url
+        coords = chosen_coords
         actual_m = float(route_obj.get("distance", 0.0))
 
-        # 1 recalibración proporcional rápida si la distancia real difiere > 20% del objetivo
-        if actual_m > 200.0:
+        # 1 recalibración proporcional rápida si la distancia real difiere > 22% del objetivo (manteniendo seguridad!)
+        if chosen_safe and actual_m > 200.0:
             ratio = target_m / actual_m
-            if ratio < 0.80 or ratio > 1.22:
-                # Limitar factor de escala para estabilidad
-                scale = max(0.45, min(2.1, ratio))
+            if ratio < 0.78 or ratio > 1.24:
+                scale = max(0.45, min(2.0, ratio))
                 new_radius = max(140.0, min(4200.0, radius_m * scale))
                 waypoints2 = _build_loop_waypoints(start_lat, start_lon, new_radius, anchor, anchor_dist)
                 result2 = await self._query_osrm(waypoints2)
                 if result2:
-                    cand_dist = float(result2[0].get("distance", 0.0))
-                    if abs(cand_dist - target_m) < abs(actual_m - target_m):
-                        route_obj, router_url = result2
-                        actual_m = cand_dist
-
-        # GeoJSON entrega [lon, lat] -> convertimos a Leaflet [lat, lon]
-        raw_coords = route_obj["geometry"]["coordinates"]
-        if len(raw_coords) < 4:
-            return None
-        coords = [[round(pt[1], 6), round(pt[0], 6)] for pt in raw_coords]
+                    c2_obj, c2_url = result2
+                    c2_raw = c2_obj["geometry"]["coordinates"]
+                    c2_coords = [[round(pt[1], 6), round(pt[0], 6)] for pt in c2_raw]
+                    c2_streets = [
+                        (s.get("name") or "").strip()
+                        for leg in c2_obj.get("legs", [])
+                        for s in leg.get("steps", [])
+                        if (s.get("name") or "").strip()
+                    ]
+                    c2_safe, _ = audit_route_safety(c2_coords, c2_streets, allow_start_zone_id=start_zone_id)
+                    c2_dist = float(c2_obj.get("distance", 0.0))
+                    if c2_safe and abs(c2_dist - target_m) < abs(actual_m - target_m):
+                        route_obj, router_url, coords, actual_m = c2_obj, c2_url, c2_coords, c2_dist
 
         # Extraer calles reales, calcular sombra bioclimática S(e, t) y mezcla de superficies
         surface_meters: dict[str, float] = {}
@@ -338,6 +395,13 @@ class OsmFootRouter:
         else:
             anchor_label = "Circuito Peatonal Local"
 
+        if avoided_list and chosen_safe:
+            safety_note = f"Desvío de seguridad aplicado: evitó {', '.join(avoided_list[:2])}."
+        elif chosen_safe:
+            safety_note = "Ruta segura verificada: evita cementerios, villas y vías cerradas."
+        else:
+            safety_note = "Precaución: revisá el trazado en zonas linderas antes de iniciar."
+
         return SnappedOsmRoute(
             coordinates=coords,
             segments=segments[:28],
@@ -349,6 +413,8 @@ class OsmFootRouter:
             street_summary=streets_seen[:6],
             anchor_name=anchor_label,
             router_source="OSM-OSRM-Foot" if "openstreetmap.de" in router_url else "OSRM-Foot",
+            safety_verified=chosen_safe,
+            safety_note=safety_note,
         )
 
     async def geocode_argentina(self, query: str) -> list[dict]:

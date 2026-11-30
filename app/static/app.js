@@ -255,12 +255,13 @@ function renderSuggestedRoute(route) {
       : rx.source;
   document.getElementById("ai-advice").textContent = rx.advice;
   document.getElementById("ai-hydration").textContent = `💧 ${rx.hydration_tip}`;
+  const safetyPrefix = route.safety_verified ? `🛡️ ${route.safety_note}` : `⚠️ ${route.safety_note}`;
   const streetsLine =
     route.street_names && route.street_names.length
       ? ` · Calles: ${route.street_names.slice(0, 4).join(" → ")}`
       : "";
   document.getElementById("route-meta-extra").textContent =
-    `📍 ${route.zone_name} · H3 ${route.h3_quadrant} · ${route.bioclimatic_slot} · ${route.surface_mix}${streetsLine}`;
+    `${safetyPrefix} · 📍 ${route.zone_name} · ${route.surface_mix}${streetsLine}`;
   document.getElementById("dock-target-pace").textContent = rx.target_pace_min_km;
 
   if (!state.maps.route) {

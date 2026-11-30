@@ -291,6 +291,8 @@ async def suggest_route(
         crowd_inference=route.crowd_inference,
         smn_weather=weather,
         ai_prescription=ai_rx,
+        safety_verified=route.safety_verified,
+        safety_note=route.safety_note,
         street_names=route.street_names,
         coordinates=route.coordinates,
         segments=route.segments,
