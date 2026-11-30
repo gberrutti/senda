@@ -157,20 +157,23 @@ def _build_loop_waypoints(
     anchor: Optional[GreenAnchor],
     anchor_dist_m: float,
     bearing_offset_deg: float = 0.0,
+    lock_apex_to_anchor: bool = False,
+    allow_ring: bool = True,
 ) -> list[tuple[float, float]]:
     """Genera 4–5 waypoints circulares saliendo y volviendo al punto GPS exacto del usuario.
 
     - Solo usa anillo 360° alrededor del parque para circuitos cortos que entren en su perímetro real.
-    - Para distancias medias/largas proyecta un lazo direccional en la dirección más segura
-      (por ej. desde Parque Chacabuco hacia el norte por Av. Pedro Goyena / Parque Rivadavia).
+    - Para distancias medias/largas proyecta un lazo direccional escalable proporcionalmente
+      a radius_m sobre el rumbo seguro elegido para converger a la distancia exacta pedida.
     """
     if (
-        bearing_offset_deg == 0.0
+        allow_ring
+        and bearing_offset_deg == 0.0
         and anchor
         and anchor_dist_m <= max(260.0, anchor.radius_m * 0.75)
         and radius_m <= max(460.0, anchor.radius_m * 1.05)
     ):
-        ring_r = max(190.0, min(radius_m, anchor.radius_m * 0.92))
+        ring_r = max(160.0, min(radius_m, anchor.radius_m * 0.95))
         start_bearing = compute_bearing_deg(anchor.lat, anchor.lon, start_lat, start_lon)
         pts = [(start_lat, start_lon)]
         for step in (72, 144, 216, 288):
@@ -189,9 +192,9 @@ def _build_loop_waypoints(
         base_bearing = 0.0  # Norte por defecto ("para arriba")
     main_bearing = (base_bearing + bearing_offset_deg) % 360.0
 
-    # Lazo direccional en forma de gota hacia main_bearing (los flancos NO se van hacia atrás/sur!)
+    # Lazo direccional escalable proporcionalmente con radius_m (convergencia exacta a distancia objetivo)
     w1_raw = _offset_latlon(start_lat, start_lon, radius_m * 1.05, (main_bearing - 28) % 360)
-    if bearing_offset_deg == 0.0 and anchor and (radius_m * 0.75 <= anchor_dist_m <= radius_m * 1.95):
+    if lock_apex_to_anchor and bearing_offset_deg == 0.0 and anchor and (radius_m * 0.85 <= anchor_dist_m <= radius_m * 1.75):
         w2_raw = (anchor.lat, anchor.lon)
     else:
         w2_raw = _offset_latlon(start_lat, start_lon, radius_m * 1.85, main_bearing)
@@ -276,9 +279,9 @@ class OsmFootRouter:
             start_lat, start_lon, target_km, require_elevation, avoid_crowd, high_wind
         )
 
-        # Radio inicial en metros (ajustado por factor de grilla urbana porteña ~1.35)
+        # Radio inicial calibrado a la grilla urbana (perímetro real ≈ 7.8 × radius_m)
         target_m = target_km * 1000.0
-        radius_m = max(160.0, min(3800.0, target_m / 6.8))
+        radius_m = max(140.0, min(4200.0, target_m / 7.8))
         start_zone = find_violated_zone(start_lat, start_lon)
         start_zone_id = start_zone.zone_id if start_zone else None
 
@@ -343,30 +346,49 @@ class OsmFootRouter:
         coords = chosen_coords
         actual_m = float(route_obj.get("distance", 0.0))
 
-        # 1 recalibración proporcional rápida manteniendo el MISMO rumbo seguro elegido
-        if chosen_safe and actual_m > 200.0:
-            ratio = target_m / actual_m
-            if ratio < 0.78 or ratio > 1.24:
-                scale = max(0.45, min(2.0, ratio))
-                new_radius = max(140.0, min(4200.0, radius_m * scale))
-                waypoints2 = _build_loop_waypoints(
-                    start_lat, start_lon, new_radius, anchor, anchor_dist, bearing_offset_deg=chosen_rot
-                )
-                result2 = await self._query_osrm(waypoints2)
-                if result2:
-                    c2_obj, c2_url = result2
-                    c2_raw = c2_obj["geometry"]["coordinates"]
-                    c2_coords = [[round(pt[1], 6), round(pt[0], 6)] for pt in c2_raw]
-                    c2_streets = [
-                        (s.get("name") or "").strip()
-                        for leg in c2_obj.get("legs", [])
-                        for s in leg.get("steps", [])
-                        if (s.get("name") or "").strip()
-                    ]
-                    c2_safe, _ = audit_route_safety(c2_coords, c2_streets, allow_start_zone_id=start_zone_id)
-                    c2_dist = float(c2_obj.get("distance", 0.0))
-                    if c2_safe and abs(c2_dist - target_m) < abs(actual_m - target_m):
-                        route_obj, router_url, coords, actual_m = c2_obj, c2_url, c2_coords, c2_dist
+        # Calibración proporcional iterativa (hasta 3 pasos, tolerancia ±6%) manteniendo el rumbo seguro
+        cur_radius = radius_m
+        cal_rot = chosen_rot
+        last_dist = actual_m
+        for _ in range(3):
+            if not chosen_safe or last_dist <= 150.0:
+                break
+            rel_err = abs(actual_m - target_m) / target_m
+            if rel_err <= 0.06:
+                break
+            scale = max(0.45, min(1.85, target_m / last_dist))
+            cur_radius = max(110.0, min(5000.0, cur_radius * scale))
+            waypoints_cal = _build_loop_waypoints(
+                start_lat,
+                start_lon,
+                cur_radius,
+                anchor,
+                anchor_dist,
+                bearing_offset_deg=cal_rot,
+                lock_apex_to_anchor=False,
+                allow_ring=False,
+            )
+            res_cal = await self._query_osrm(waypoints_cal)
+            if not res_cal:
+                break
+            c_obj, c_url = res_cal
+            c_raw = c_obj["geometry"]["coordinates"]
+            if len(c_raw) < 4:
+                break
+            c_coords = [[round(pt[1], 6), round(pt[0], 6)] for pt in c_raw]
+            c_streets = [
+                (s.get("name") or "").strip()
+                for leg in c_obj.get("legs", [])
+                for s in leg.get("steps", [])
+                if (s.get("name") or "").strip()
+            ]
+            c_safe, _ = audit_route_safety(c_coords, c_streets, allow_start_zone_id=start_zone_id)
+            c_dist = float(c_obj.get("distance", 0.0))
+            last_dist = c_dist if c_dist > 150.0 else last_dist
+            if c_safe and abs(c_dist - target_m) < abs(actual_m - target_m):
+                route_obj, router_url, coords, actual_m = c_obj, c_url, c_coords, c_dist
+            elif not c_safe:
+                cal_rot = (cal_rot + 30.0) % 360.0
 
         # Extraer calles reales, calcular sombra bioclimática S(e, t) y mezcla de superficies
         surface_meters: dict[str, float] = {}
