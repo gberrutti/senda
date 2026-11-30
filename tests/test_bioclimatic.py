@@ -104,10 +104,10 @@ def test_costanera_avoids_wind_and_sun_exposed_river_edge():
 def test_free_gps_loop_waypoints_for_arbitrary_caba_origin():
     from app.services.osm_foot_router import _build_loop_waypoints, _select_best_anchor
 
-    # 1. Usuario saliendo desde Parque Centenario -> genera anillo circular de 6 puntos cerrando en origen
-    anchor_c, dist_c = _select_best_anchor(-34.6064, -58.4357, 4.0, False, False, False)
+    # 1. Circuito corto (2 km) saliendo desde Parque Centenario -> anillo circular de 6 puntos alrededor del parque
+    anchor_c, dist_c = _select_best_anchor(-34.6064, -58.4357, 2.0, False, False, False)
     assert anchor_c is not None and "Centenario" in anchor_c.name
-    ring = _build_loop_waypoints(-34.6064, -58.4357, 350.0, anchor_c, dist_c)
+    ring = _build_loop_waypoints(-34.6064, -58.4357, 320.0, anchor_c, dist_c)
     assert len(ring) == 6
     assert ring[0] == ring[-1] == (-34.6064, -58.4357)
 

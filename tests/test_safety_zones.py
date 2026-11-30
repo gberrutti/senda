@@ -39,11 +39,16 @@ def test_waypoints_pushed_outside_recoleta_cemetery_and_bajo_flores():
     safe_lat, safe_lon = push_point_outside_exclusions(-34.5877, -58.3930)
     assert find_violated_zone(safe_lat, safe_lon) is None
 
-    # Waypoints generados saliendo de Parque Chacabuco jamás deben caer en Cementerio de Flores ni Bajo Flores
-    anchor, dist = _select_best_anchor(-34.6358, -58.4426, 6.0, False, False, False)
-    wps = _build_loop_waypoints(-34.6358, -58.4426, 900.0, anchor, dist)
-    for lat, lon in wps[1:-1]:
-        assert find_violated_zone(lat, lon) is None
+    # Waypoints generados saliendo de Parque Chacabuco (5 km y 8.5 km) deben proyectar hacia el NORTE (Pedro Goyena/Rivadavia)
+    # y JAMÁS cruzar al sur de Av. Castañares (lat < -34.6406) hacia 1-11-14 ni Cementerio de Flores
+    for km in (5.0, 8.5):
+        anchor, dist = _select_best_anchor(-34.6358, -58.4426, km, False, False, False)
+        assert anchor is not None
+        assert anchor.lat > -34.6358  # hacia el norte ("para arriba")
+        wps = _build_loop_waypoints(-34.6358, -58.4426, (km * 1000) / 6.8, anchor, dist)
+        for lat, lon in wps[1:-1]:
+            assert lat > -34.6402, f"Waypoint cruzó al sur de Chacabuco: {(lat, lon)}"
+            assert find_violated_zone(lat, lon) is None
 
 
 def test_route_safety_auditor_rejects_cemetery_segment():

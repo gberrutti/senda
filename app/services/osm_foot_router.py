@@ -22,6 +22,7 @@ from app.services.caba_network import compute_bearing_deg, haversine_m
 from app.services.safety_zones import (
     audit_route_safety,
     find_violated_zone,
+    min_distance_to_any_exclusion_m,
     push_point_outside_exclusions,
 )
 from app.services.solar_model import SolarState, estimate_edge_shade
@@ -99,8 +100,10 @@ def _select_best_anchor(
     avoid_crowd: bool,
     high_wind: bool,
 ) -> tuple[Optional[GreenAnchor], float]:
-    """Elige el mejor espacio verde / corredor arbolado alcanzable dentro del radio del circuito."""
-    max_reach_m = max(700.0, target_km * 1000.0 * 0.48)
+    """Elige el mejor espacio verde alcanzable. Si el usuario ya está en un parque pero pide una
+    distancia larga (> 2.5 km), prioriza extender hacia otro parque/corredor seguro cercano
+    (ej. desde Parque Chacabuco hacia el norte: Av. Pedro Goyena / Parque Rivadavia)."""
+    max_reach_m = max(900.0, target_km * 1000.0 * 0.52)
     best: Optional[GreenAnchor] = None
     best_score = -1e9
     best_dist = 1e9
@@ -109,7 +112,15 @@ def _select_best_anchor(
         d = haversine_m(start_lat, start_lon, anchor.lat, anchor.lon)
         if d > max_reach_m:
             continue
-        score = anchor.tree_density * 2.0 - (d / max_reach_m) * 0.9
+        # Para distancias > 2.8 km, si ya estamos encima de un parque, preferir un destino verde
+        # vecino alejado de zonas excluidas (ej. Chacabuco -> Pedro Goyena / Rivadavia hacia arriba)
+        if target_km > 2.8 and d < 250.0:
+            continue
+        if find_violated_zone(anchor.lat, anchor.lon, extra_margin_m=150.0) is not None:
+            continue
+
+        safety_clearance = min(1500.0, min_distance_to_any_exclusion_m(anchor.lat, anchor.lon)) / 1500.0
+        score = anchor.tree_density * 1.8 + safety_clearance * 1.6 - (d / max_reach_m) * 0.7
         if prefer_elevation:
             score += (anchor.elevation_m / 30.0) * 1.1
         if avoid_crowd and anchor.is_crowd_hotspot:
@@ -120,7 +131,23 @@ def _select_best_anchor(
             best_score = score
             best = anchor
             best_dist = d
+
+    # Si no hubo otro parque en rango (ej. circuito corto <= 2.8 km), usar el parque donde está parado
+    if best is None:
+        for anchor in CABA_GREEN_ANCHORS:
+            d = haversine_m(start_lat, start_lon, anchor.lat, anchor.lon)
+            if d <= max_reach_m and d < best_dist:
+                best = anchor
+                best_dist = d
     return best, best_dist
+
+
+def _score_waypoints_safety(waypoints: list[tuple[float, float]]) -> float:
+    """Evalúa cuán lejos de cementerios y zonas excluidas está un conjunto de waypoints."""
+    if len(waypoints) <= 2:
+        return 0.0
+    mids = waypoints[1:-1]
+    return min(min_distance_to_any_exclusion_m(lat, lon) for lat, lon in mids)
 
 
 def _build_loop_waypoints(
@@ -133,38 +160,46 @@ def _build_loop_waypoints(
 ) -> list[tuple[float, float]]:
     """Genera 4–5 waypoints circulares saliendo y volviendo al punto GPS exacto del usuario.
 
-    Empuja todos los waypoints intermedios fuera de cementerios y zonas excluidas antes de
-    consultar OSRM, y soporta rotación de rumbo para re-ruteo automático de seguridad.
+    - Solo usa anillo 360° alrededor del parque para circuitos cortos que entren en su perímetro real.
+    - Para distancias medias/largas proyecta un lazo direccional en la dirección más segura
+      (por ej. desde Parque Chacabuco hacia el norte por Av. Pedro Goyena / Parque Rivadavia).
     """
-    if bearing_offset_deg == 0.0 and anchor and anchor_dist_m <= max(280.0, anchor.radius_m * 0.85):
-        # El corredor ya está en el parque: armamos un anillo circular alrededor del centro del parque
-        ring_r = max(210.0, min(radius_m, anchor.radius_m * 1.05 if radius_m < 480 else radius_m))
+    if (
+        bearing_offset_deg == 0.0
+        and anchor
+        and anchor_dist_m <= max(260.0, anchor.radius_m * 0.75)
+        and radius_m <= max(460.0, anchor.radius_m * 1.05)
+    ):
+        ring_r = max(190.0, min(radius_m, anchor.radius_m * 0.92))
         start_bearing = compute_bearing_deg(anchor.lat, anchor.lon, start_lat, start_lon)
         pts = [(start_lat, start_lon)]
         for step in (72, 144, 216, 288):
             raw_pt = _offset_latlon(anchor.lat, anchor.lon, ring_r, (start_bearing + step) % 360)
-            pts.append(push_point_outside_exclusions(raw_pt[0], raw_pt[1]))
+            pts.append(
+                push_point_outside_exclusions(
+                    raw_pt[0], raw_pt[1], safe_anchor_lat=start_lat, safe_anchor_lon=start_lon
+                )
+            )
         pts.append((start_lat, start_lon))
         return pts
 
-    # El corredor sale desde cualquier dirección/GPS en Argentina: sesgar el circuito hacia el parque cercano
-    if anchor:
+    if anchor and anchor_dist_m >= 180.0:
         base_bearing = compute_bearing_deg(start_lat, start_lon, anchor.lat, anchor.lon)
     else:
-        base_bearing = 35.0
+        base_bearing = 0.0  # Norte por defecto ("para arriba")
     main_bearing = (base_bearing + bearing_offset_deg) % 360.0
 
-    # Forma de lazo orgánico en 4 puntos (salida -> flanco izq -> ápice seguro -> flanco der -> vuelta)
-    w1_raw = _offset_latlon(start_lat, start_lon, radius_m * 1.10, (main_bearing - 34) % 360)
-    if bearing_offset_deg == 0.0 and anchor and (radius_m * 0.7 <= anchor_dist_m <= radius_m * 1.95):
+    # Lazo direccional en forma de gota hacia main_bearing (los flancos NO se van hacia atrás/sur!)
+    w1_raw = _offset_latlon(start_lat, start_lon, radius_m * 1.05, (main_bearing - 28) % 360)
+    if bearing_offset_deg == 0.0 and anchor and (radius_m * 0.75 <= anchor_dist_m <= radius_m * 1.95):
         w2_raw = (anchor.lat, anchor.lon)
     else:
         w2_raw = _offset_latlon(start_lat, start_lon, radius_m * 1.85, main_bearing)
-    w3_raw = _offset_latlon(start_lat, start_lon, radius_m * 1.10, (main_bearing + 36) % 360)
+    w3_raw = _offset_latlon(start_lat, start_lon, radius_m * 1.05, (main_bearing + 28) % 360)
 
-    w1 = push_point_outside_exclusions(w1_raw[0], w1_raw[1])
-    w2 = push_point_outside_exclusions(w2_raw[0], w2_raw[1])
-    w3 = push_point_outside_exclusions(w3_raw[0], w3_raw[1])
+    w1 = push_point_outside_exclusions(w1_raw[0], w1_raw[1], safe_anchor_lat=start_lat, safe_anchor_lon=start_lon)
+    w2 = push_point_outside_exclusions(w2_raw[0], w2_raw[1], safe_anchor_lat=start_lat, safe_anchor_lon=start_lon)
+    w3 = push_point_outside_exclusions(w3_raw[0], w3_raw[1], safe_anchor_lat=start_lat, safe_anchor_lon=start_lon)
     return [(start_lat, start_lon), w1, w2, w3, (start_lat, start_lon)]
 
 
@@ -247,17 +282,25 @@ class OsmFootRouter:
         start_zone = find_violated_zone(start_lat, start_lon)
         start_zone_id = start_zone.zone_id if start_zone else None
 
-        # Intentar hasta 4 orientaciones hasta hallar un circuito 100% libre de cementerios/zonas inseguras
+        # Pre-ordenamos 6 rumbos priorizando los que maximizan distancia a zonas excluidas (1er intento ya seguro!)
+        candidate_rots = [0.0, 45.0, -45.0, 95.0, -95.0, 180.0]
+        scored_candidates = []
+        for rot in candidate_rots:
+            wps = _build_loop_waypoints(start_lat, start_lon, radius_m, anchor, anchor_dist, bearing_offset_deg=rot)
+            safety_dist = _score_waypoints_safety(wps)
+            # Preferimos levemente rot=0 si ya está bien lejos (> 350 m) de toda zona excluida
+            priority = safety_dist + (250.0 if (rot == 0.0 and safety_dist >= 350.0) else 0.0)
+            scored_candidates.append((priority, rot, wps))
+        scored_candidates.sort(key=lambda x: x[0], reverse=True)
+
         chosen_route_obj = None
         chosen_router_url = ""
         chosen_coords: list[list[float]] = []
         chosen_safe = False
+        chosen_rot = 0.0
         avoided_list: list[str] = []
 
-        for rot_deg in (0.0, 90.0, -90.0, 180.0):
-            waypoints = _build_loop_waypoints(
-                start_lat, start_lon, radius_m, anchor, anchor_dist, bearing_offset_deg=rot_deg
-            )
+        for _, rot_deg, waypoints in scored_candidates[:5]:
             result = await self._query_osrm(waypoints)
             if not result:
                 continue
@@ -280,11 +323,17 @@ class OsmFootRouter:
                 chosen_router_url = cand_url
                 chosen_coords = cand_coords
                 chosen_safe = True
+                chosen_rot = rot_deg
                 break
             else:
                 avoided_list.extend(v for v in violations if v not in avoided_list)
                 if chosen_route_obj is None:
-                    chosen_route_obj, chosen_router_url, chosen_coords = cand_obj, cand_url, cand_coords
+                    chosen_route_obj, chosen_router_url, chosen_coords, chosen_rot = (
+                        cand_obj,
+                        cand_url,
+                        cand_coords,
+                        rot_deg,
+                    )
 
         if chosen_route_obj is None:
             return None
@@ -294,13 +343,15 @@ class OsmFootRouter:
         coords = chosen_coords
         actual_m = float(route_obj.get("distance", 0.0))
 
-        # 1 recalibración proporcional rápida si la distancia real difiere > 22% del objetivo (manteniendo seguridad!)
+        # 1 recalibración proporcional rápida manteniendo el MISMO rumbo seguro elegido
         if chosen_safe and actual_m > 200.0:
             ratio = target_m / actual_m
             if ratio < 0.78 or ratio > 1.24:
                 scale = max(0.45, min(2.0, ratio))
                 new_radius = max(140.0, min(4200.0, radius_m * scale))
-                waypoints2 = _build_loop_waypoints(start_lat, start_lon, new_radius, anchor, anchor_dist)
+                waypoints2 = _build_loop_waypoints(
+                    start_lat, start_lon, new_radius, anchor, anchor_dist, bearing_offset_deg=chosen_rot
+                )
                 result2 = await self._query_osrm(waypoints2)
                 if result2:
                     c2_obj, c2_url = result2
