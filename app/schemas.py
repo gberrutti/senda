@@ -44,6 +44,7 @@ class RouteSuggestRequest(BaseModel):
     )
     runner_level: RunnerLevel = Field(default=RunnerLevel.INTERMEDIATE)
     last_rpe: Optional[int] = Field(default=None, ge=1, le=5, description="Último RPE (escala cerrada 1-5)")
+    alternative_index: int = Field(default=0, ge=0, le=5, description="Índice de ruta alternativa (0, 1, 2...)")
     timestamp: Optional[str] = Field(
         default=None,
         max_length=35,
@@ -117,6 +118,7 @@ class RouteSuggestResponse(BaseModel):
     crowd_inference: CrowdInference
     smn_weather: SmnWeather
     ai_prescription: AiPrescription
+    alternative_index: int = 0
     safety_verified: bool = True
     safety_note: str = "Ruta segura verificada: evita cementerios, villas y vías cerradas."
     street_names: list[str] = Field(default_factory=list)

@@ -108,3 +108,19 @@ def test_misiones_local_route_never_redirects_to_palermo():
         assert -56.1 <= first_lon <= -55.6
         assert "Palermo" not in body["zone_name"]
         assert body["h3_quadrant"].startswith("h3_ar_")
+
+
+def test_alternative_route_index_accepted():
+    with TestClient(app) as client:
+        r = client.post(
+            "/api/v1/routes/suggest",
+            json={
+                "user_id": "usr_alt_test",
+                "start_coords": {"lat": -34.6358, "lon": -58.4426},
+                "target_distance_km": 6.0,
+                "alternative_index": 2,
+                "timestamp": "2026-11-29T17:00:00-03:00",
+            },
+        )
+        assert r.status_code == 200
+        assert r.json()["alternative_index"] == 2

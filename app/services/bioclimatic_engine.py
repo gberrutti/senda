@@ -367,7 +367,7 @@ class BioclimaticRoutingEngine:
             req.prioritize_shade,
             req.preferred_surfaces,
         )
-        cache_key = f"{base_key}:{q_lat:.3f},{q_lon:.3f}"
+        cache_key = f"{base_key}:{q_lat:.3f},{q_lon:.3f}:alt{req.alternative_index}"
 
         # 1. Verificar Capa 2 (Caché Geoespacial de Circuitos OSM ya ajustados a calles)
         now = time.time()
@@ -406,12 +406,13 @@ class BioclimaticRoutingEngine:
             high_wind=weather.wind_kmh >= 30.0,
             solar=solar,
             cloud_cover_pct=weather.cloud_cover_pct,
+            alternative_index=req.alternative_index,
         )
 
         if snapped is not None:
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             res = ComputedRouteResult(
-                route_id=f"rt_osm_{hub_slug}_{solar.slot.lower()[:4]}_{int(round(snapped.exact_distance_km * 10))}",
+                route_id=f"rt_osm_{hub_slug}_{solar.slot.lower()[:4]}_{int(round(snapped.exact_distance_km * 10))}_a{req.alternative_index}",
                 zone_name=snapped.anchor_name,
                 h3_quadrant=h3_quadrant,
                 bioclimatic_slot=solar.slot,

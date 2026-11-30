@@ -274,6 +274,7 @@ class OsmFootRouter:
         high_wind: bool,
         solar: SolarState,
         cloud_cover_pct: int,
+        alternative_index: int = 0,
     ) -> Optional[SnappedOsmRoute]:
         anchor, anchor_dist = _select_best_anchor(
             start_lat, start_lon, target_km, require_elevation, avoid_crowd, high_wind
@@ -289,12 +290,26 @@ class OsmFootRouter:
         candidate_rots = [0.0, 45.0, -45.0, 95.0, -95.0, 180.0]
         scored_candidates = []
         for rot in candidate_rots:
-            wps = _build_loop_waypoints(start_lat, start_lon, radius_m, anchor, anchor_dist, bearing_offset_deg=rot)
+            wps = _build_loop_waypoints(
+                start_lat,
+                start_lon,
+                radius_m,
+                anchor,
+                anchor_dist,
+                bearing_offset_deg=rot,
+                allow_ring=(alternative_index == 0),
+            )
             safety_dist = _score_waypoints_safety(wps)
             # Preferimos levemente rot=0 si ya está bien lejos (> 350 m) de toda zona excluida
             priority = safety_dist + (250.0 if (rot == 0.0 and safety_dist >= 350.0) else 0.0)
             scored_candidates.append((priority, rot, wps))
         scored_candidates.sort(key=lambda x: x[0], reverse=True)
+
+        # Si el usuario pidió una ruta alternativa (1, 2...), rotamos el orden entre los 3 mejores rumbos seguros
+        if alternative_index > 0 and len(scored_candidates) >= 3:
+            top_safe = scored_candidates[:3]
+            shift = alternative_index % len(top_safe)
+            scored_candidates = top_safe[shift:] + top_safe[:shift] + scored_candidates[3:]
 
         chosen_route_obj = None
         chosen_router_url = ""
@@ -483,7 +498,7 @@ class OsmFootRouter:
             shade_coverage_pct=min(98, max(15, shade_pct)),
             tree_lined_ratio_pct=min(98, max(20, tree_pct)),
             surface_mix=surface_mix,
-            street_summary=streets_seen[:6],
+            street_summary=streets_seen[:8],
             anchor_name=anchor_label,
             router_source="OSM-OSRM-Foot" if "openstreetmap.de" in router_url else "OSRM-Foot",
             safety_verified=chosen_safe,

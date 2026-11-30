@@ -10,6 +10,7 @@ const state = {
   km: 8.5,
   selectedCoords: { lat: -34.5665, lon: -58.4195 },
   currentRoute: null,
+  alternativeIndex: 0,
   abortController: null,
   runTimer: null,
   runPaused: false,
@@ -175,16 +176,22 @@ async function loadWeather(lat = state.selectedCoords.lat, lon = state.selectedC
   }
 }
 
-/* ==================== PANTALLA 1 -> 2: SUGERIR RUTA ==================== */
-async function requestSuggestedRoute() {
+/* ==================== PANTALLA 1 -> 2: SUGERIR RUTA (Y ALTERNATIVAS) ==================== */
+async function requestSuggestedRoute(altIndex = 0) {
   // Heurística de Nielsen #5: Validación previa en frontend antes de consumir API/tokens
   if (isNaN(state.km) || state.km < 1 || state.km > 30) {
     setBanner("home-feedback", "error", "La distancia objetivo debe estar entre 1.0 y 30.0 km.");
     return;
   }
 
+  state.alternativeIndex = altIndex;
   const btn = document.getElementById("btn-suggest");
+  const altBtn = document.getElementById("btn-alt-route");
   btn.disabled = true;
+  if (altBtn) {
+    altBtn.disabled = true;
+    altBtn.textContent = "⏳ Buscando trazado alternativo seguro...";
+  }
 
   // Heurística de Nielsen #1 (Visibilidad) + #3 (Control: botón cancelar)
   state.abortController = new AbortController();
@@ -206,6 +213,7 @@ async function requestSuggestedRoute() {
     prioritize_shade: document.getElementById("opt-shade").checked,
     preferred_surfaces: ["COMPACTED_EARTH", "RUBBER"],
     runner_level: document.getElementById("opt-level").value,
+    alternative_index: altIndex,
     timestamp: document.getElementById("opt-slot").value || null,
   };
 
@@ -236,6 +244,11 @@ async function requestSuggestedRoute() {
     }
   } finally {
     btn.disabled = false;
+    if (altBtn) {
+      altBtn.disabled = false;
+      const optNum = (state.alternativeIndex % 3) + 1;
+      altBtn.textContent = `🔄 Probar otra ruta (Opción ${optNum} de 3)`;
+    }
     state.abortController = null;
   }
 }
@@ -256,12 +269,27 @@ function renderSuggestedRoute(route) {
   document.getElementById("ai-advice").textContent = rx.advice;
   document.getElementById("ai-hydration").textContent = `💧 ${rx.hydration_tip}`;
   const safetyPrefix = route.safety_verified ? `🛡️ ${route.safety_note}` : `⚠️ ${route.safety_note}`;
-  const streetsLine =
-    route.street_names && route.street_names.length
-      ? ` · Calles: ${route.street_names.slice(0, 4).join(" → ")}`
-      : "";
   document.getElementById("route-meta-extra").textContent =
-    `${safetyPrefix} · 📍 ${route.zone_name} · ${route.surface_mix}${streetsLine}`;
+    `${safetyPrefix} · 📍 ${route.zone_name} · ${route.surface_mix}`;
+
+  // Mostrar todas las calles del recorrido en etiquetas prolijas (sin cortarse)
+  const streetsBox = document.getElementById("route-streets-box");
+  const streetsPills = document.getElementById("route-streets-pills");
+  if (route.street_names && route.street_names.length) {
+    streetsBox.style.display = "block";
+    streetsPills.innerHTML = route.street_names
+      .map((st) => `<span class="street-pill">${st}</span>`)
+      .join("");
+  } else {
+    streetsBox.style.display = "none";
+    streetsPills.innerHTML = "";
+  }
+
+  const altBtn = document.getElementById("btn-alt-route");
+  if (altBtn) {
+    const optNum = ((route.alternative_index || 0) % 3) + 1;
+    altBtn.textContent = `🔄 Probar otra ruta (Opción ${optNum} de 3)`;
+  }
   document.getElementById("dock-target-pace").textContent = rx.target_pace_min_km;
 
   if (!state.maps.route) {
@@ -622,7 +650,9 @@ function bindEvents() {
     inp.onchange = () => inp.parentElement.classList.toggle("active", inp.checked);
   });
 
-  document.getElementById("btn-suggest").onclick = requestSuggestedRoute;
+  document.getElementById("btn-suggest").onclick = () => requestSuggestedRoute(0);
+  document.getElementById("btn-alt-route").onclick = () =>
+    requestSuggestedRoute((state.alternativeIndex + 1) % 3);
   document.getElementById("btn-back-home").onclick = () => showScreen("screen-home");
   document.getElementById("btn-recalc").onclick = () => showScreen("screen-home");
   document.getElementById("btn-start-run").onclick = startRunMode;
