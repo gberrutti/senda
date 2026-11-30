@@ -451,11 +451,13 @@ function finishRunMode() {
     trimmed_points_count: obf.trimmedCount,
   };
 
+  document.getElementById("goal-complete-block").style.display = "block";
+  document.getElementById("history-only-header").style.display = "none";
   document.getElementById("sum-km").textContent = `${finalKm.toFixed(1)} km`;
   document.getElementById("sum-time").textContent = formatMMSS(finalSec);
   document.getElementById("sum-pace").textContent = paceStr;
   document.getElementById("privacy-trim-banner").textContent =
-    `🔒 Ofuscación On-Device aplicada: 250 m recortados (${obf.trimmedCount} puntos extremos borrados en tu equipo)`;
+    `🔒 Tu casa está protegida: recortamos 250 m al inicio y al final (${obf.trimmedCount} puntos borrados en tu dispositivo)`;
 
   setBanner("summary-feedback", null, "");
   showScreen("screen-summary");
@@ -525,6 +527,14 @@ async function saveSession() {
   }
 }
 
+const EFFORT_LABELS = {
+  1: "😌 Muy fácil",
+  2: "🙂 Cómodo",
+  3: "😊 Equilibrado",
+  4: "😅 Exigente",
+  5: "🥵 Al límite",
+};
+
 async function loadHistory() {
   try {
     const resp = await fetch(`/api/v1/sessions?user_id=${encodeURIComponent(USER_ID)}`);
@@ -532,21 +542,22 @@ async function loadHistory() {
     const rows = await resp.json();
     const container = document.getElementById("history-container");
     if (!rows.length) {
-      container.innerHTML = "";
+      container.innerHTML =
+        `<div class="history-item" style="justify-content:center;color:#4F5D55;">Todavía no guardaste carreras. ¡Terminá tu primer recorrido para verlo acá!</div>`;
       return;
     }
     container.innerHTML =
-      `<div style="font-size:11.5px;font-weight:700;color:#4F5D55;margin-top:4px;">HISTORIAL ANONIMIZADO (${rows.length})</div>` +
+      `<div style="font-size:11.5px;font-weight:700;color:#4F5D55;margin-top:4px;">TUS CARRERAS GUARDADAS (${rows.length})</div>` +
       rows
-        .slice(0, 5)
+        .slice(0, 8)
         .map(
           (r) => `
           <div class="history-item">
             <div>
               <strong>${r.zone_name}</strong><br/>
-              <span style="color:#4F5D55;">${r.distance_km} km · ${r.avg_pace_min_km}/km · 🌳 ${r.shade_coverage_pct}%</span>
+              <span style="color:#4F5D55;">${r.distance_km} km · ${r.avg_pace_min_km}/km · 🌳 ${r.shade_coverage_pct}% sombra</span>
             </div>
-            <span class="cache-badge">RPE ${r.rpe_score}/5</span>
+            <span class="cache-badge">${EFFORT_LABELS[r.rpe_score] || "😊 Equilibrado"}</span>
           </div>`
         )
         .join("");
@@ -657,6 +668,8 @@ function bindEvents() {
   document.getElementById("btn-recalc").onclick = () => showScreen("screen-home");
   document.getElementById("btn-start-run").onclick = startRunMode;
   document.getElementById("btn-view-history").onclick = async () => {
+    document.getElementById("goal-complete-block").style.display = "none";
+    document.getElementById("history-only-header").style.display = "block";
     await loadHistory();
     showScreen("screen-summary");
   };

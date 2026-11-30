@@ -91,11 +91,11 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="Senda API — Ruteo Bioclimático para Running en CABA",
+    title="Senda API — Ruteo Bioclimático para Running en Argentina",
     description=(
         "Plataforma híbrida de ruteo geoespacial adaptativo con pre-cómputo por cuadrantes H3 "
-        "y franjas horarias solares, clima oficial SMN, privacidad On-Device (Ley 25.326) "
-        "y prescripción fisiológica asistida por Gemini 3.5 Flash Lite."
+        "y franjas horarias solares, clima oficial SMN por estación cercana, exclusión de zonas "
+        "inseguras/cementerios, privacidad On-Device (Ley 25.326) y prescripción con Gemini 3.5 Flash Lite."
     ),
     version=settings.app_version,
     lifespan=lifespan,

@@ -195,7 +195,7 @@
     <!-- ==================== PANTALLA 3: MODO CARRERA ==================== -->
     <section id="screen-run" class="screen">
       <div class="privacy-live-pill">
-        🔒 GPS On-Device · Recorte automático 250 m al finalizar (Ley 25.326)
+        🔒 Privacidad activa: ocultamos los primeros y últimos 250 m para proteger tu casa
       </div>
 
       <div id="map-run" class="map-run-box" aria-label="Tracking en vivo de carrera"></div>
@@ -231,44 +231,52 @@
       </div>
     </section>
 
-    <!-- ==================== PANTALLA 4: META LOGRADA + FEEDBACK RPE ==================== -->
+    <!-- ==================== PANTALLA 4: META LOGRADA + FEEDBACK ==================== -->
     <section id="screen-summary" class="screen">
-      <div class="goal-header">
-        <div class="goal-check">✓</div>
-        <h2 class="goal-title">META<br>LOGRADA</h2>
-        <div id="sum-km" class="goal-km">8.5 km</div>
-        <div class="goal-submetrics">
-          <div>
-            <div id="sum-time" class="val">44:12</div>
-            <div class="lbl">tiempo</div>
-          </div>
-          <div>
-            <div id="sum-pace" class="val">05:18</div>
-            <div class="lbl">ritmo min/km</div>
+      <div id="goal-complete-block">
+        <div class="goal-header">
+          <div class="goal-check">✓</div>
+          <h2 class="goal-title">META<br>LOGRADA</h2>
+          <div id="sum-km" class="goal-km">0.0 km</div>
+          <div class="goal-submetrics">
+            <div>
+              <div id="sum-time" class="val">00:00</div>
+              <div class="lbl">tiempo</div>
+            </div>
+            <div>
+              <div id="sum-pace" class="val">00:00</div>
+              <div class="lbl">ritmo min/km</div>
+            </div>
           </div>
         </div>
-      </div>
 
-      <div id="privacy-trim-banner" class="privacy-live-pill">
-        🔒 Ofuscación On-Device aplicada: 250 m recortados en inicio y fin
-      </div>
-
-      <div id="map-summary" class="map-summary-box" aria-label="Resumen de traza ofuscada"></div>
-
-      <div class="rpe-card">
-        <p class="rpe-card-title">¿Cómo te sentiste? (Escala RPE cerrada)</p>
-        <div class="rpe-row" role="radiogroup" aria-label="Percepción de esfuerzo RPE 1 a 5">
-          <button class="rpe-btn" data-rpe="1" type="button">😌<span>Muy fácil</span></button>
-          <button class="rpe-btn" data-rpe="2" type="button">🙂<span>Cómodo</span></button>
-          <button class="rpe-btn selected" data-rpe="3" type="button">😊<span>Equilibrado</span></button>
-          <button class="rpe-btn" data-rpe="4" type="button">😅<span>Exigente</span></button>
-          <button class="rpe-btn" data-rpe="5" type="button">🥵<span>Al límite</span></button>
+        <div id="privacy-trim-banner" class="privacy-live-pill">
+          🔒 Tu casa está protegida: recortamos 250 m al inicio y al final desde tu dispositivo
         </div>
+
+        <div id="map-summary" class="map-summary-box" aria-label="Resumen de recorrido protegido"></div>
+
+        <div class="rpe-card">
+          <p class="rpe-card-title">¿Cómo te sentiste hoy?</p>
+          <div class="rpe-row" role="radiogroup" aria-label="Sensación de esfuerzo del 1 al 5">
+            <button class="rpe-btn" data-rpe="1" type="button">😌<span>Muy fácil</span></button>
+            <button class="rpe-btn" data-rpe="2" type="button">🙂<span>Cómodo</span></button>
+            <button class="rpe-btn selected" data-rpe="3" type="button">😊<span>Equilibrado</span></button>
+            <button class="rpe-btn" data-rpe="4" type="button">😅<span>Exigente</span></button>
+            <button class="rpe-btn" data-rpe="5" type="button">🥵<span>Al límite</span></button>
+          </div>
+        </div>
+
+        <div id="summary-feedback" class="feedback-banner" role="status"></div>
+
+        <button id="btn-save-session" class="btn-primary-pill" type="button">Finalizar y Guardar</button>
       </div>
 
-      <div id="summary-feedback" class="feedback-banner" role="status"></div>
+      <div id="history-only-header" style="display:none;text-align:center;margin-bottom:10px;">
+        <h2 class="goal-title" style="font-size:22px;">Mis Carreras</h2>
+        <p style="font-size:12px;color:#4F5D55;margin:4px 0 0 0;">Registro real de tus salidas guardadas (sin ubicación de tu domicilio)</p>
+      </div>
 
-      <button id="btn-save-session" class="btn-primary-pill" type="button">Finalizar y Guardar</button>
       <div style="text-align:center;margin-top:10px;">
         <button id="btn-new-route" class="btn-secondary-pill" type="button">Planificar nueva ruta</button>
       </div>
