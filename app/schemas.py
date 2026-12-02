@@ -166,3 +166,28 @@ class SessionHistoryItem(BaseModel):
     rpe_score: int
     obfuscation_applied_m: int
     created_at: str
+
+
+class AuthRegisterRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=120, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    password: str = Field(..., min_length=6, max_length=72)
+    full_name: str = Field(..., min_length=2, max_length=80)
+    runner_level: RunnerLevel = Field(default=RunnerLevel.INTERMEDIATE)
+
+
+class AuthLoginRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=120, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    password: str = Field(..., min_length=6, max_length=72)
+
+
+class AuthUserPublic(BaseModel):
+    user_id: str
+    email: str
+    full_name: str
+    runner_level: str
+
+
+class AuthTokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: AuthUserPublic

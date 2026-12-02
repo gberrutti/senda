@@ -103,6 +103,127 @@ body {
   to { opacity: 1; transform: translateY(0); }
 }
 
+/* Pantalla 0: Login / Registro */
+.auth-hero {
+  text-align: center;
+  padding: 14px 6px 12px 6px;
+}
+
+.auth-logo {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 34px;
+  font-weight: 700;
+  letter-spacing: 4px;
+  color: var(--moss-primary);
+}
+
+.auth-tagline {
+  font-size: 13px;
+  color: var(--muted-text);
+  margin: 6px 0 0 0;
+  line-height: 1.4;
+}
+
+.auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  background: var(--beige-muted);
+  padding: 5px;
+  border-radius: 14px;
+  margin-bottom: 14px;
+}
+
+.auth-tab {
+  min-height: 44px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted-text);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.auth-tab.active {
+  background: var(--beige-card);
+  color: var(--moss-primary);
+  box-shadow: 0 2px 8px rgba(31, 38, 35, 0.08);
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.auth-field label {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--muted-text);
+  margin-bottom: 4px;
+}
+
+.auth-field input,
+.auth-field select {
+  width: 100%;
+  min-height: 48px;
+  border-radius: 12px;
+  border: 1.5px solid var(--border-soft);
+  background: var(--beige-card);
+  color: var(--charcoal);
+  padding: 0 12px;
+  font-size: 14px;
+  outline: none;
+}
+
+.auth-field input:focus,
+.auth-field select:focus {
+  border-color: var(--moss-primary);
+}
+
+.auth-divider {
+  text-align: center;
+  position: relative;
+  margin: 12px 0;
+  font-size: 12px;
+  color: var(--muted-text);
+}
+
+.auth-privacy-note {
+  font-size: 11px;
+  color: var(--muted-text);
+  text-align: center;
+  margin: 12px 0 2px 0;
+  line-height: 1.4;
+}
+
+.user-session-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 4px;
+  font-size: 12px;
+}
+
+.user-greeting {
+  font-weight: 700;
+  color: var(--moss-primary);
+}
+
+.logout-pill {
+  border: 1px solid var(--border-soft);
+  background: var(--beige-card);
+  color: var(--muted-text);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
 /* Pantalla 1: ¿a dónde vamos? */
 .hero-question {
   font-family: Georgia, "Times New Roman", serif;

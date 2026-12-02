@@ -23,8 +23,11 @@ class Settings(BaseSettings):
     gemini_timeout_seconds: float = 3.0
 
     # Persistencia y Caché
-    database_url: str = "sqlite:///./senda.db"
+    database_url: str = ""
     redis_url: str = ""
+
+    # Autenticación JWT (OWASP API2 / API3)
+    jwt_secret: str = "cambiar-en-produccion"
 
     # Seguridad y Cuotas (OWASP API4)
     rate_limit_ai_per_day: int = 5

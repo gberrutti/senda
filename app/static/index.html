@@ -21,8 +21,64 @@
 
   <main class="phone-shell" role="application" aria-label="Senda App de Running Bioclimático">
 
+    <!-- ==================== PANTALLA 0: LOGIN / REGISTRO ==================== -->
+    <section id="screen-auth" class="screen active">
+      <div class="auth-hero">
+        <div class="auth-logo">SENDA</div>
+        <p class="auth-tagline">Corré por la sombra. Rutas seguras, arboladas y adaptativas.</p>
+      </div>
+
+      <div class="auth-tabs" role="tablist">
+        <button id="tab-login" class="auth-tab active" type="button">Iniciar sesión</button>
+        <button id="tab-register" class="auth-tab" type="button">Crear cuenta</button>
+      </div>
+
+      <div id="auth-feedback" class="feedback-banner" role="alert"></div>
+
+      <form id="auth-form" class="auth-form">
+        <div id="register-fields" style="display:none;">
+          <div class="auth-field">
+            <label for="auth-name">Tu nombre</label>
+            <input id="auth-name" type="text" placeholder="Ej. Giselle" autocomplete="name" />
+          </div>
+          <div class="auth-field">
+            <label for="auth-level">Nivel de running</label>
+            <select id="auth-level">
+              <option value="principiante">Principiante</option>
+              <option value="intermedio" selected>Intermedio</option>
+              <option value="avanzado">Avanzado</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="auth-field">
+          <label for="auth-email">Correo electrónico</label>
+          <input id="auth-email" type="email" placeholder="tu@correo.com" autocomplete="email" required />
+        </div>
+
+        <div class="auth-field">
+          <label for="auth-password">Contraseña (mín. 6 caracteres)</label>
+          <input id="auth-password" type="password" placeholder="••••••" autocomplete="current-password" minlength="6" required />
+        </div>
+
+        <button id="btn-auth-submit" class="btn-primary-pill" type="submit">Ingresar</button>
+      </form>
+
+      <div class="auth-divider"><span>o</span></div>
+
+      <button id="btn-demo-login" class="btn-secondary-pill" style="width:100%;" type="button">
+        Probar sin registrarme (Modo Demo)
+      </button>
+
+      <p class="auth-privacy-note">🔒 Tus contraseñas se cifran con PBKDF2-SHA256 y tu historial se aísla con token JWT firmado.</p>
+    </section>
+
     <!-- ==================== PANTALLA 1: PARÁMETROS INICIALES ==================== -->
-    <section id="screen-home" class="screen active">
+    <section id="screen-home" class="screen">
+      <div class="user-session-bar">
+        <span id="user-greeting" class="user-greeting">👤 Corredor</span>
+        <button id="btn-logout" class="logout-pill" type="button">Salir</button>
+      </div>
       <h1 class="hero-question">¿a dónde vamos?</h1>
 
       <div id="weather-strip" class="weather-strip" aria-live="polite">

@@ -4,9 +4,13 @@
  * ofuscación GPS real On-Device de 250 metros (Ley 25.326) y Heurísticas de Nielsen.
  */
 
-const USER_ID = "usr_giselle_caba";
+const AUTH_TOKEN_KEY = "senda_jwt_token";
+const AUTH_USER_KEY = "senda_user_profile";
 
 const state = {
+  authMode: "login",
+  token: null,
+  user: null,
   km: 8.5,
   selectedCoords: { lat: -34.5665, lon: -58.4195 },
   currentRoute: null,
@@ -35,6 +39,67 @@ const state = {
     summaryGroup: null,
   },
 };
+
+function getActiveUserId() {
+  return (state.user && state.user.user_id) || "usr_demo_guest";
+}
+
+function authHeaders(extra = {}) {
+  const h = { ...extra };
+  if (state.token) {
+    h["Authorization"] = `Bearer ${state.token}`;
+  }
+  return h;
+}
+
+function setAuthSession(token, user) {
+  state.token = token;
+  state.user = user;
+  localStorage.setItem(AUTH_TOKEN_KEY, token);
+  localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user));
+
+  const greeting = document.getElementById("user-greeting");
+  if (greeting) {
+    greeting.textContent = `👤 ${user.full_name || "Corredor"}`;
+  }
+  const levelSel = document.getElementById("opt-level");
+  if (levelSel && user.runner_level) {
+    levelSel.value = user.runner_level;
+  }
+  showScreen("screen-home");
+  if (!state.maps.preview) {
+    initPreviewMap();
+  }
+  loadWeather(state.selectedCoords.lat, state.selectedCoords.lon);
+  loadHistory();
+}
+
+function clearAuthSession() {
+  state.token = null;
+  state.user = null;
+  localStorage.removeItem(AUTH_TOKEN_KEY);
+  localStorage.removeItem(AUTH_USER_KEY);
+  showScreen("screen-auth");
+}
+
+async function restoreSessionOrShowLogin() {
+  const savedToken = localStorage.getItem(AUTH_TOKEN_KEY);
+  const savedUserRaw = localStorage.getItem(AUTH_USER_KEY);
+  if (!savedToken || !savedUserRaw) {
+    showScreen("screen-auth");
+    return;
+  }
+  try {
+    const resp = await fetch("/api/v1/auth/me", {
+      headers: { Authorization: `Bearer ${savedToken}` },
+    });
+    if (!resp.ok) throw new Error("expired");
+    const freshUser = await resp.json();
+    setAuthSession(savedToken, freshUser);
+  } catch {
+    clearAuthSession();
+  }
+}
 
 /* ==================== UTILIDADES GEOESPACIALES ON-DEVICE ==================== */
 function haversineMeters(a, b) {
@@ -207,7 +272,7 @@ async function requestSuggestedRoute(altIndex = 0) {
   };
 
   const payload = {
-    user_id: USER_ID,
+    user_id: getActiveUserId(),
     start_coords: state.selectedCoords,
     target_distance_km: state.km,
     require_elevation: document.getElementById("opt-elev").checked,
@@ -221,7 +286,7 @@ async function requestSuggestedRoute(altIndex = 0) {
   try {
     const resp = await fetch("/api/v1/routes/suggest", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
       signal: state.abortController.signal,
     });
@@ -535,7 +600,7 @@ async function saveSession() {
   btn.disabled = true;
 
   const payload = {
-    user_id: USER_ID,
+    user_id: getActiveUserId(),
     route_id: route.route_id,
     zone_name: route.zone_name,
     distance_km: sum.distance_km,
@@ -551,7 +616,7 @@ async function saveSession() {
   try {
     const resp = await fetch("/api/v1/sessions/complete", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
     });
     if (!resp.ok) throw new Error(`Error al guardar (HTTP ${resp.status})`);
@@ -575,7 +640,9 @@ const EFFORT_LABELS = {
 
 async function loadHistory() {
   try {
-    const resp = await fetch(`/api/v1/sessions?user_id=${encodeURIComponent(USER_ID)}`);
+    const resp = await fetch(`/api/v1/sessions?user_id=${encodeURIComponent(getActiveUserId())}`, {
+      headers: authHeaders(),
+    });
     if (!resp.ok) return;
     const rows = await resp.json();
     const container = document.getElementById("history-container");
@@ -742,9 +809,88 @@ function bindEvents() {
   document.getElementById("btn-new-route").onclick = () => showScreen("screen-home");
 }
 
+function bindAuthEvents() {
+  const tabLogin = document.getElementById("tab-login");
+  const tabReg = document.getElementById("tab-register");
+  const regFields = document.getElementById("register-fields");
+  const submitBtn = document.getElementById("btn-auth-submit");
+
+  tabLogin.onclick = () => {
+    state.authMode = "login";
+    tabLogin.classList.add("active");
+    tabReg.classList.remove("active");
+    regFields.style.display = "none";
+    submitBtn.textContent = "Ingresar";
+    setBanner("auth-feedback", null, "");
+  };
+
+  tabReg.onclick = () => {
+    state.authMode = "register";
+    tabReg.classList.add("active");
+    tabLogin.classList.remove("active");
+    regFields.style.display = "block";
+    submitBtn.textContent = "Crear mi cuenta";
+    setBanner("auth-feedback", null, "");
+  };
+
+  document.getElementById("auth-form").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const email = document.getElementById("auth-email").value.trim();
+    const password = document.getElementById("auth-password").value;
+    const fullName = document.getElementById("auth-name").value.trim();
+    const runnerLevel = document.getElementById("auth-level").value;
+
+    if (state.authMode === "register" && fullName.length < 2) {
+      setBanner("auth-feedback", "error", "Ingresá tu nombre (mínimo 2 letras).");
+      return;
+    }
+
+    submitBtn.disabled = true;
+    setBanner("auth-feedback", "info", "<span>Validando credenciales...</span>");
+    try {
+      const endpoint = state.authMode === "register" ? "/api/v1/auth/register" : "/api/v1/auth/login";
+      const body =
+        state.authMode === "register"
+          ? { email, password, full_name: fullName, runner_level: runnerLevel }
+          : { email, password };
+      const resp = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.detail || "No pudimos iniciar sesión.");
+      }
+      setBanner("auth-feedback", null, "");
+      setAuthSession(data.access_token, data.user);
+    } catch (err) {
+      setBanner("auth-feedback", "error", err.message || "Error de autenticación.");
+    } finally {
+      submitBtn.disabled = false;
+    }
+  };
+
+  document.getElementById("btn-demo-login").onclick = async () => {
+    const btn = document.getElementById("btn-demo-login");
+    btn.disabled = true;
+    try {
+      const resp = await fetch("/api/v1/auth/demo", { method: "POST" });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error("No pudimos crear la sesión demo.");
+      setAuthSession(data.access_token, data.user);
+    } catch (err) {
+      setBanner("auth-feedback", "error", err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  document.getElementById("btn-logout").onclick = clearAuthSession;
+}
+
 window.addEventListener("DOMContentLoaded", () => {
-  initPreviewMap();
+  bindAuthEvents();
   bindEvents();
-  loadWeather();
-  loadHistory();
+  restoreSessionOrShowLogin();
 });

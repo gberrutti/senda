@@ -17,9 +17,22 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 
+from app.auth import (
+    create_access_token,
+    decode_access_token,
+    extract_bearer_token,
+    generate_user_id,
+    hash_password,
+    resolve_jwt_secret,
+    verify_password,
+)
 from app.config import get_settings
-from app.database import RunSessionORM, RunnerProfileORM, get_db, init_db
+from app.database import RunSessionORM, RunnerProfileORM, UserORM, get_db, init_db
 from app.schemas import (
+    AuthLoginRequest,
+    AuthRegisterRequest,
+    AuthTokenResponse,
+    AuthUserPublic,
     RouteSuggestRequest,
     RouteSuggestResponse,
     SessionCompleteRequest,
@@ -42,6 +55,7 @@ logging.basicConfig(
 logger = logging.getLogger("senda.api")
 
 settings = get_settings()
+JWT_SECRET = resolve_jwt_secret(settings.jwt_secret)
 weather_service = WeatherService(cache_ttl_sec=settings.weather_cache_ttl_sec)
 routing_engine = BioclimaticRoutingEngine(geo_cache_ttl_sec=settings.geo_cache_ttl_sec)
 osm_router = OsmFootRouter()
@@ -53,6 +67,27 @@ rate_limiter = RateLimiter(
 telemetry = TelemetryCollector(max_events=120)
 
 STATIC_DIR = Path(__file__).parent / "static"
+
+# Inicialización idempotente para compatibilidad serverless (Vercel)
+init_db()
+
+
+def _resolve_authenticated_user_id(request: Request, fallback_user_id: str) -> str:
+    """Extrae user_id del JWT firmado cuando existe Bearer token (OWASP API1/BOLA)."""
+    token = extract_bearer_token(request.headers.get("authorization"))
+    if not token:
+        return fallback_user_id
+    claims = decode_access_token(token, JWT_SECRET)
+    if not claims:
+        raise HTTPException(status_code=401, detail="Sesión expirada o token inválido. Iniciá sesión nuevamente.")
+    return str(claims["sub"])
+
+
+async def _ensure_precompute_ready() -> None:
+    """Asegura capas H3 precomputadas incluso en cold-start serverless (Vercel)."""
+    if not routing_engine.weight_layers:
+        weather = await weather_service.get_weather()
+        routing_engine.precompute_all_quadrants(weather)
 
 
 async def _periodic_precompute_worker(stop_event: asyncio.Event) -> None:
@@ -124,10 +159,131 @@ async def serve_telemetry_dashboard():
     return FileResponse(STATIC_DIR / "telemetry.html")
 
 
+# ==================== AUTENTICACIÓN (PBKDF2 + JWT HS256) ====================
+
+@app.post("/api/v1/auth/register", response_model=AuthTokenResponse, tags=["Autenticación"])
+async def register_user(payload: AuthRegisterRequest, db: Session = Depends(get_db)):
+    """Crea una cuenta nueva de corredor con contraseña hasheada PBKDF2-SHA256 y devuelve JWT."""
+    email_norm = payload.email.strip().lower()
+    if contains_prompt_injection(payload.full_name) or contains_prompt_injection(email_norm):
+        telemetry.record_owasp_block()
+        raise HTTPException(status_code=400, detail="Datos rechazados por filtro de seguridad OWASP.")
+
+    existing = db.query(UserORM).filter(UserORM.email == email_norm).first()
+    if existing:
+        raise HTTPException(status_code=409, detail="Ya existe una cuenta registrada con ese correo.")
+
+    uid = generate_user_id()
+    user = UserORM(
+        user_id=uid,
+        email=email_norm,
+        full_name=payload.full_name.strip(),
+        password_hash=hash_password(payload.password),
+        runner_level=payload.runner_level.value,
+    )
+    profile = RunnerProfileORM(
+        user_id=uid,
+        runner_level=payload.runner_level.value,
+        privacy_radius_m=250,
+    )
+    db.add(user)
+    db.add(profile)
+    db.commit()
+
+    token = create_access_token(
+        user_id=uid,
+        email=user.email,
+        full_name=user.full_name,
+        secret=JWT_SECRET,
+    )
+    return AuthTokenResponse(
+        access_token=token,
+        user=AuthUserPublic(
+            user_id=user.user_id,
+            email=user.email,
+            full_name=user.full_name,
+            runner_level=user.runner_level,
+        ),
+    )
+
+
+@app.post("/api/v1/auth/login", response_model=AuthTokenResponse, tags=["Autenticación"])
+async def login_user(payload: AuthLoginRequest, db: Session = Depends(get_db)):
+    """Valida credenciales con verificación en tiempo constante y emite JWT firmado."""
+    email_norm = payload.email.strip().lower()
+    user = db.query(UserORM).filter(UserORM.email == email_norm).first()
+    if not user or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Correo o contraseña incorrectos.")
+
+    token = create_access_token(
+        user_id=user.user_id,
+        email=user.email,
+        full_name=user.full_name,
+        secret=JWT_SECRET,
+    )
+    return AuthTokenResponse(
+        access_token=token,
+        user=AuthUserPublic(
+            user_id=user.user_id,
+            email=user.email,
+            full_name=user.full_name,
+            runner_level=user.runner_level,
+        ),
+    )
+
+
+@app.post("/api/v1/auth/demo", response_model=AuthTokenResponse, tags=["Autenticación"])
+async def demo_login():
+    """Emite una sesión temporal de invitado para probar la app sin registrarse."""
+    uid = generate_user_id()
+    token = create_access_token(
+        user_id=uid,
+        email=f"{uid}@demo.senda.ar",
+        full_name="Corredor Invitado",
+        secret=JWT_SECRET,
+    )
+    return AuthTokenResponse(
+        access_token=token,
+        user=AuthUserPublic(
+            user_id=uid,
+            email=f"{uid}@demo.senda.ar",
+            full_name="Corredor Invitado",
+            runner_level="intermedio",
+        ),
+    )
+
+
+@app.get("/api/v1/auth/me", response_model=AuthUserPublic, tags=["Autenticación"])
+async def get_current_user(request: Request, db: Session = Depends(get_db)):
+    """Devuelve el perfil del usuario autenticado desde el JWT."""
+    token = extract_bearer_token(request.headers.get("authorization"))
+    if not token:
+        raise HTTPException(status_code=401, detail="Token de autenticación requerido.")
+    claims = decode_access_token(token, JWT_SECRET)
+    if not claims:
+        raise HTTPException(status_code=401, detail="Token inválido o expirado.")
+
+    user = db.query(UserORM).filter(UserORM.user_id == claims["sub"]).first()
+    if user:
+        return AuthUserPublic(
+            user_id=user.user_id,
+            email=user.email,
+            full_name=user.full_name,
+            runner_level=user.runner_level,
+        )
+    return AuthUserPublic(
+        user_id=str(claims["sub"]),
+        email=str(claims.get("email", "")),
+        full_name=str(claims.get("name", "Corredor Invitado")),
+        runner_level="intermedio",
+    )
+
+
 # ==================== API REST v1 ====================
 
 @app.get("/api/v1/health", tags=["Sistema"])
 async def health_check():
+    await _ensure_precompute_ready()
     return {
         "status": "ok",
         "service": settings.app_name,
@@ -159,6 +315,7 @@ async def geocode_address(q: str = Query(..., min_length=3, max_length=100)):
 
 @app.get("/api/v1/quadrants", tags=["Motor Bioclimático"])
 async def list_precomputed_quadrants():
+    await _ensure_precompute_ready()
     return {
         "last_precompute_iso": routing_engine.last_precompute_iso,
         "last_precompute_ms": routing_engine.last_precompute_ms,
@@ -184,6 +341,11 @@ async def suggest_route(
     db: Session = Depends(get_db),
 ):
     t_start = time.perf_counter()
+    await _ensure_precompute_ready()
+
+    # Si viene JWT firmado, el user_id efectivo SIEMPRE sale del token (OWASP API1)
+    effective_user_id = _resolve_authenticated_user_id(request, payload.user_id)
+    payload = payload.model_copy(update={"user_id": effective_user_id})
 
     # OWASP API4: Rate Limit por IP
     client_ip = request.client.host if request.client else "127.0.0.1"
@@ -303,15 +465,17 @@ async def suggest_route(
 @app.post("/api/v1/sessions/complete", response_model=SessionCompleteResponse, tags=["Sesiones y Privacidad"])
 async def complete_session(
     payload: SessionCompleteRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     """Persiste únicamente el resumen ofuscado (>=250 m recortados On-Device · Ley 25.326)."""
+    effective_user_id = _resolve_authenticated_user_id(request, payload.user_id)
     if contains_prompt_injection(payload.zone_name):
         telemetry.record_owasp_block()
         raise HTTPException(status_code=400, detail="Entrada rechazada por filtro de seguridad OWASP LLM01.")
 
     session_row = RunSessionORM(
-        user_id=payload.user_id,
+        user_id=effective_user_id,
         route_id=payload.route_id,
         zone_name=payload.zone_name,
         distance_km=payload.distance_km,
@@ -324,11 +488,11 @@ async def complete_session(
     )
     db.add(session_row)
 
-    # Actualizar perfil con último esfuerzo subjetivo (RPE cerrado 1-5)
-    profile = db.query(RunnerProfileORM).filter(RunnerProfileORM.user_id == payload.user_id).first()
+    # Actualizar perfil con último esfuerzo subjetivo (escala cerrada 1-5)
+    profile = db.query(RunnerProfileORM).filter(RunnerProfileORM.user_id == effective_user_id).first()
     if profile is None:
         profile = RunnerProfileORM(
-            user_id=payload.user_id,
+            user_id=effective_user_id,
             privacy_radius_m=payload.obfuscation_applied_m,
             last_rpe=payload.rpe_score,
         )
@@ -363,13 +527,15 @@ async def complete_session(
 
 @app.get("/api/v1/sessions", response_model=list[SessionHistoryItem], tags=["Sesiones y Privacidad"])
 async def list_user_sessions(
-    user_id: str = Query(..., min_length=3, max_length=48, pattern=r"^[a-zA-Z0-9_\-]+$"),
+    request: Request,
+    user_id: str = Query(default="usr_demo", min_length=3, max_length=48, pattern=r"^[a-zA-Z0-9_\-]+$"),
     db: Session = Depends(get_db),
 ):
-    """Aislamiento de Tenancy: filtra estrictamente por user_id."""
+    """Aislamiento de Tenancy: si hay JWT firmado filtra obligatoriamente por el user_id del token."""
+    effective_user_id = _resolve_authenticated_user_id(request, user_id)
     rows = (
         db.query(RunSessionORM)
-        .filter(RunSessionORM.user_id == user_id)
+        .filter(RunSessionORM.user_id == effective_user_id)
         .order_by(RunSessionORM.id.desc())
         .limit(20)
         .all()

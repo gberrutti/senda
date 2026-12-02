@@ -1,7 +1,8 @@
-"""Capa de persistencia SQLAlchemy (PostgreSQL/Supabase en producción, SQLite en local)."""
+"""Capa de persistencia SQLAlchemy (PostgreSQL/Supabase/Neon en producción, SQLite en local/serverless)."""
 
 from __future__ import annotations
 
+import os
 from datetime import datetime, timezone
 from sqlalchemy import Column, DateTime, Float, Integer, String, create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
@@ -9,6 +10,19 @@ from sqlalchemy.orm import declarative_base, sessionmaker
 from app.config import get_settings
 
 Base = declarative_base()
+
+
+class UserORM(Base):
+    """Cuentas de corredores con contraseña hasheada PBKDF2-SHA256."""
+
+    __tablename__ = "users"
+
+    user_id = Column(String(48), primary_key=True, index=True)
+    email = Column(String(120), unique=True, index=True, nullable=False)
+    full_name = Column(String(80), nullable=False)
+    password_hash = Column(String(256), nullable=False)
+    runner_level = Column(String(24), default="intermedio", nullable=False)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
 class RunnerProfileORM(Base):
@@ -44,8 +58,15 @@ class RunSessionORM(Base):
 
 def _build_engine():
     settings = get_settings()
-    db_url = settings.database_url.strip() or "sqlite:///./senda.db"
-    # Render/Supabase a veces proveen postgres:// que SQLAlchemy 2 requiere como postgresql://
+    db_url = settings.database_url.strip()
+    if not db_url:
+        # En Vercel serverless el filesystem raíz es read-only; /tmp es escribible
+        if os.getenv("VERCEL") or os.getenv("VERCEL_ENV"):
+            db_url = "sqlite:////tmp/senda.db"
+        else:
+            db_url = "sqlite:///./senda.db"
+
+    # Render/Supabase/Neon a veces proveen postgres:// que SQLAlchemy 2 requiere como postgresql+psycopg://
     if db_url.startswith("postgres://"):
         db_url = db_url.replace("postgres://", "postgresql+psycopg://", 1)
     elif db_url.startswith("postgresql://") and "+psycopg" not in db_url:
