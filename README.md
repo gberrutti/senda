@@ -72,9 +72,13 @@ pytest -v
 
 ---
 
-## Despliegue en Producción ($0.00 USD — Render.com)
+## Despliegue en Producción ($0.00 USD — Vercel + PostgreSQL Neon/Supabase)
 
-El repositorio incluye `render.yaml` listo para despliegue automático (CI/CD) en **Render.com (Free Tier)**:
-1. Conectar `https://github.com/gberrutti/senda` en Render → *New Blueprint / Web Service*.
-2. Configurar `GEMINI_API_KEY` (y opcionalmente `DATABASE_URL` de Supabase PostgreSQL) en *Environment Variables*.
-3. Render despliega automáticamente en cada `git push` a `main`.
+El repositorio está listo para despliegue serverless instantáneo (sin *cold starts* de 1 minuto) en **Vercel** (`vercel.json` + `api/index.py`) y también conserva `render.yaml`:
+1. Importar `https://github.com/gberrutti/senda` en **Vercel** (`vercel.com/new`).
+2. Configurar en *Environment Variables*:
+   - `GEMINI_API_KEY` (Google AI Studio Free Tier)
+   - `GEMINI_PRIMARY_MODEL=gemini-3.5-flash-lite`
+   - `JWT_SECRET` (clave aleatoria larga para firmar tokens JWT)
+   - `DATABASE_URL` *(opcional pero recomendado: cadena PostgreSQL gratuita de Neon o Supabase para persistencia permanente de cuentas e historial).*
+3. Vercel despliega automáticamente en cada `git push` a `main`.
