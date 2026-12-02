@@ -67,9 +67,17 @@ rate_limiter = RateLimiter(
 telemetry = TelemetryCollector(max_events=120)
 
 STATIC_DIR = Path(__file__).parent / "static"
+IS_SERVERLESS = bool(
+    os.getenv("VERCEL")
+    or os.getenv("VERCEL_ENV")
+    or os.getenv("AWS_LAMBDA_FUNCTION_NAME")
+)
 
 # Inicialización idempotente para compatibilidad serverless (Vercel)
-init_db()
+try:
+    init_db()
+except Exception as _db_exc:
+    logger.warning("Deferred init_db (%s)", _db_exc)
 
 
 def _resolve_authenticated_user_id(request: Request, fallback_user_id: str) -> str:
@@ -108,6 +116,11 @@ async def _periodic_precompute_worker(stop_event: asyncio.Event) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    if IS_SERVERLESS:
+        # En entornos serverless (Vercel) no lanzamos loops infinitos en background
+        yield
+        return
+
     weather = await weather_service.get_weather()
     stats = routing_engine.precompute_all_quadrants(weather)
     logger.info("Senda startup ready | weather=%s | precompute=%s", weather.source, json.dumps(stats))

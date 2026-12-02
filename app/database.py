@@ -60,19 +60,34 @@ def _build_engine():
     settings = get_settings()
     db_url = settings.database_url.strip()
     if not db_url:
-        # En Vercel serverless el filesystem raíz es read-only; /tmp es escribible
-        if os.getenv("VERCEL") or os.getenv("VERCEL_ENV"):
-            db_url = "sqlite:////tmp/senda.db"
-        else:
-            db_url = "sqlite:///./senda.db"
+        # En Vercel/Lambda el filesystem raíz es read-only; /tmp siempre es escribible
+        is_readonly_env = bool(
+            os.getenv("VERCEL")
+            or os.getenv("VERCEL_ENV")
+            or os.getenv("AWS_LAMBDA_FUNCTION_NAME")
+            or not os.access(".", os.W_OK)
+        )
+        db_url = "sqlite:////tmp/senda.db" if is_readonly_env else "sqlite:///./senda.db"
 
-    # Render/Supabase/Neon a veces proveen postgres:// que SQLAlchemy 2 requiere como postgresql+psycopg://
-    if db_url.startswith("postgres://"):
-        db_url = db_url.replace("postgres://", "postgresql+psycopg://", 1)
-    elif db_url.startswith("postgresql://") and "+psycopg" not in db_url:
-        db_url = db_url.replace("postgresql://", "postgresql+psycopg://", 1)
+    connect_args = {}
+    if db_url.startswith("sqlite"):
+        connect_args = {"check_same_thread": False}
+    else:
+        # Normalizar postgres:// o postgresql:// para driver 100% Python (pg8000, ideal para Vercel/Neon/Supabase)
+        if db_url.startswith("postgres://"):
+            db_url = db_url.replace("postgres://", "postgresql+pg8000://", 1)
+        elif db_url.startswith("postgresql://"):
+            db_url = db_url.replace("postgresql://", "postgresql+pg8000://", 1)
+        elif db_url.startswith("postgresql+psycopg://"):
+            db_url = db_url.replace("postgresql+psycopg://", "postgresql+pg8000://", 1)
+        # pg8000 usa ssl_context en vez de query param ?sslmode=require
+        if "sslmode=" in db_url:
+            import ssl
+            base_url, _, qs = db_url.partition("?")
+            clean_params = [p for p in qs.split("&") if p and not p.startswith("sslmode=") and not p.startswith("channel_binding=")]
+            db_url = base_url + ("?" + "&".join(clean_params) if clean_params else "")
+            connect_args["ssl_context"] = ssl.create_default_context()
 
-    connect_args = {"check_same_thread": False} if db_url.startswith("sqlite") else {}
     return create_engine(db_url, connect_args=connect_args, pool_pre_ping=True)
 
 
