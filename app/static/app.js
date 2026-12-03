@@ -25,6 +25,11 @@ const state = {
   recordedTrack: [],
   simIndex: 0,
   selectedRpe: 3,
+  tour: {
+    active: false,
+    step: 0,
+    busy: false,
+  },
   maps: {
     preview: null,
     route: null,
@@ -75,6 +80,9 @@ function setAuthSession(token, user) {
 }
 
 function clearAuthSession() {
+  if (state.tour.active) {
+    stopDemoTour({ restoreHome: false });
+  }
   state.token = null;
   state.user = null;
   localStorage.removeItem(AUTH_TOKEN_KEY);
@@ -301,6 +309,10 @@ async function requestSuggestedRoute(altIndex = 0) {
     setBanner("home-feedback", null, "");
     renderSuggestedRoute(data);
     showScreen("screen-route");
+    if (state.tour.active && state.tour.step === 0) {
+      renderTourStep(1);
+    }
+    return true;
   } catch (err) {
     // Heurística de Nielsen #9: Mensajes claros sin filtrar trazas crudas
     if (err.name === "AbortError") {
@@ -308,6 +320,7 @@ async function requestSuggestedRoute(altIndex = 0) {
     } else {
       setBanner("home-feedback", "error", err.message || "No pudimos calcular tu ruta. Revisá tu conexión e intentá nuevamente.");
     }
+    return false;
   } finally {
     btn.disabled = false;
     if (altBtn) {
@@ -418,6 +431,9 @@ function startRunMode() {
   document.getElementById("live-time").textContent = "00:00";
 
   showScreen("screen-run");
+  if (state.tour.active && state.tour.step === 1) {
+    renderTourStep(2);
+  }
 
   if (!state.maps.run) {
     state.maps.run = createOsmMap("map-run", route.coordinates[0], 15);
@@ -485,15 +501,20 @@ function startRunMode() {
       const coords = route.coordinates;
       if (!state.recordedTrack.length) state.recordedTrack.push(coords[0]);
       if (state.simIndex < coords.length - 1) {
-        const prev = coords[state.simIndex];
-        state.simIndex++;
-        const next = coords[state.simIndex];
-        const deltaKm = haversineMeters(prev, next) / 1000;
-        state.recordedTrack.push(next);
+        const stepPts = Math.max(1, Math.floor(coords.length / 24));
+        const targetIdx = Math.min(coords.length - 1, state.simIndex + stepPts);
+        let deltaKm = 0;
+        while (state.simIndex < targetIdx) {
+          const prev = coords[state.simIndex];
+          state.simIndex++;
+          const next = coords[state.simIndex];
+          deltaKm += haversineMeters(prev, next) / 1000;
+          state.recordedTrack.push(next);
+        }
         state.runDistanceKm += deltaKm;
         const jitter = 0.97 + Math.random() * 0.06;
-        state.runElapsedSec += Math.max(10, Math.round(deltaKm * targetPaceSec * jitter));
-        state.layers.runRunnerMarker.setLatLng(next);
+        state.runElapsedSec += Math.max(8, Math.round(deltaKm * targetPaceSec * jitter));
+        state.layers.runRunnerMarker.setLatLng(coords[state.simIndex]);
       } else {
         state.runDistanceKm = route.exact_distance_km;
         finishRunMode();
@@ -526,13 +547,22 @@ function finishRunMode() {
   }
   const route = state.currentRoute;
   const isSimulated = document.getElementById("opt-simulate-gps").checked;
-  const fullTrack = state.recordedTrack.length >= 4 ? state.recordedTrack : route.coordinates;
+  const fullTrack = state.recordedTrack.length >= 4 && !isSimulated ? state.recordedTrack : route.coordinates;
   const obf = obfuscateTrackOnDevice(fullTrack, 250);
   state.lastObfuscation = obf;
 
+  const [pMin, pSec] = (route.ai_prescription.target_pace_min_km || "05:20").split(":").map(Number);
+  const targetPaceSec = (pMin || 5) * 60 + (pSec || 20);
+
   const realKm = Number(state.runDistanceKm.toFixed(2));
-  const finalKm = isSimulated ? Math.max(0.5, realKm) : realKm;
-  const finalSec = Math.max(1, state.runElapsedSec);
+  let finalKm = realKm;
+  let finalSec = Math.max(1, state.runElapsedSec);
+  if (isSimulated) {
+    if (realKm < 0.8) {
+      finalKm = Math.min(route.exact_distance_km, Math.max(1.25, Number((route.exact_distance_km * 0.4).toFixed(2))));
+      finalSec = Math.round(finalKm * targetPaceSec);
+    }
+  }
   const paceStr = finalKm >= 0.05 ? formatMMSS(Math.round(finalSec / finalKm)) : "00:00";
 
   state.pendingSummary = {
@@ -564,6 +594,9 @@ function finishRunMode() {
     setBanner("summary-feedback", null, "");
   }
   showScreen("screen-summary");
+  if (state.tour.active && state.tour.step === 2) {
+    renderTourStep(3);
+  }
 
   if (!state.maps.summary) {
     state.maps.summary = createOsmMap("map-summary", fullTrack[0], 14);
@@ -623,8 +656,13 @@ async function saveSession() {
     const data = await resp.json();
     setBanner("summary-feedback", "info", `<span>✓ ${data.next_calibration_note}</span>`);
     await loadHistory();
+    if (state.tour.active && state.tour.step === 3) {
+      renderTourStep(4);
+    }
+    return true;
   } catch (err) {
     setBanner("summary-feedback", "error", err.message || "Error al sincronizar la sesión.");
+    return false;
   } finally {
     btn.disabled = false;
   }
@@ -879,6 +917,7 @@ function bindAuthEvents() {
       const data = await resp.json();
       if (!resp.ok) throw new Error("No pudimos crear la sesión demo.");
       setAuthSession(data.access_token, data.user);
+      startDemoTour(0);
     } catch (err) {
       setBanner("auth-feedback", "error", err.message);
     } finally {
@@ -887,10 +926,204 @@ function bindAuthEvents() {
   };
 
   document.getElementById("btn-logout").onclick = clearAuthSession;
+  const replayBtn = document.getElementById("btn-replay-tour");
+  if (replayBtn) {
+    replayBtn.onclick = () => startDemoTour(0);
+  }
+}
+
+/* ==================== TOUR INTERACTIVO (MODO DEMO) ==================== */
+const DEMO_TOUR_STEPS = [
+  {
+    title: "1. Elegí tu punto de partida y distancia",
+    desc: "Senda toma el clima real del SMN y te deja elegir cualquier calle, parque o ciudad de Argentina, los kilómetros y si priorizás sombra. Probemos una salida de 5 km en Bosques de Palermo.",
+    highlight: ".km-box",
+    primaryLabel: "Generar ruta de ejemplo →",
+    secondaryLabel: null,
+    onPrimary: async () => {
+      state.km = 5.0;
+      document.getElementById("km-display").textContent = "5.0";
+      document.getElementById("km-slider").value = "5";
+      document.getElementById("opt-shade").checked = true;
+      document.getElementById("chip-shade").classList.add("active");
+      document.querySelectorAll(".park-chip").forEach((c) => c.classList.remove("active"));
+      const firstChip = document.querySelector(".park-chip");
+      if (firstChip) firstChip.classList.add("active");
+      setOriginPoint(-34.5665, -58.4195, "Bosques de Palermo");
+      await requestSuggestedRoute(0);
+    },
+  },
+  {
+    title: "2. Ruta segura arbolada + Coach IA",
+    desc: "Trazamos calles reales evitando zonas inseguras y priorizando sombra. Abajo, la IA (Gemini) calcula tu ritmo, hidratación y consejo según el clima actual. También podés probar otras 2 rutas alternativas.",
+    highlight: ".ai-card",
+    primaryLabel: "Simular carrera en vivo →",
+    secondaryLabel: "🔄 Otra ruta",
+    onSecondary: async () => {
+      await requestSuggestedRoute((state.alternativeIndex + 1) % 3);
+    },
+    onPrimary: async () => {
+      const simCheck = document.getElementById("opt-simulate-gps");
+      if (simCheck) simCheck.checked = true;
+      startRunMode();
+    },
+  },
+  {
+    title: "3. Seguimiento en vivo (simulado en demo)",
+    desc: "Al salir a correr usa el GPS real de tu celular. En esta demo simulamos el avance sobre el mapa para mostrarte el punto en movimiento, el ritmo en vivo y los controles de pausa y bloqueo.",
+    highlight: "#map-run",
+    primaryLabel: "Terminar y ver privacidad →",
+    secondaryLabel: null,
+    onPrimary: async () => {
+      finishRunMode();
+    },
+  },
+  {
+    title: "4. Privacidad de 250 m y cómo te sentiste",
+    desc: "Antes de guardar, Senda recorta los primeros y últimos 250 m (línea gris punteada) en tu propio celular para no revelar tu casa. Elegí tu sensación de esfuerzo para calibrar la próxima salida.",
+    highlight: ".rpe-card",
+    primaryLabel: "Guardar en historial →",
+    secondaryLabel: null,
+    onPrimary: async () => {
+      await saveSession();
+    },
+  },
+  {
+    title: "5. ¡Listo! Ya conocés cómo funciona Senda",
+    desc: "Tu carrera de prueba ya aparece abajo en 'Tus carreras guardadas'. Ahora podés explorar libremente cualquier ciudad de Argentina, revisar la Telemetría IA arriba o crear tu cuenta gratuita.",
+    highlight: "#history-container",
+    primaryLabel: "Explorar libremente",
+    secondaryLabel: "Crear mi cuenta",
+    onSecondary: async () => {
+      stopDemoTour({ restoreHome: false });
+      clearAuthSession();
+      const tabReg = document.getElementById("tab-register");
+      if (tabReg) tabReg.click();
+    },
+    onPrimary: async () => {
+      stopDemoTour({ restoreHome: true });
+    },
+  },
+];
+
+function clearTourHighlights() {
+  document.querySelectorAll(".tour-highlight").forEach((el) => el.classList.remove("tour-highlight"));
+}
+
+function renderTourStep(stepIdx) {
+  const bar = document.getElementById("demo-tour-bar");
+  const step = DEMO_TOUR_STEPS[stepIdx];
+  if (!bar || !step) return;
+
+  state.tour.active = true;
+  state.tour.step = stepIdx;
+  bar.style.display = "block";
+
+  document.getElementById("demo-tour-badge").textContent =
+    `🧭 MODO DEMO · Paso ${stepIdx + 1} de ${DEMO_TOUR_STEPS.length}`;
+  document.getElementById("demo-tour-title").textContent = step.title;
+  document.getElementById("demo-tour-desc").textContent = step.desc;
+
+  const dotsEl = document.getElementById("demo-tour-dots");
+  dotsEl.innerHTML = DEMO_TOUR_STEPS.map((_, idx) => {
+    const cls = idx === stepIdx ? "active" : idx < stepIdx ? "done" : "";
+    return `<span class="demo-tour-dot ${cls}"></span>`;
+  }).join("");
+
+  const priBtn = document.getElementById("demo-tour-next");
+  priBtn.textContent = step.primaryLabel;
+  priBtn.disabled = false;
+
+  const secBtn = document.getElementById("demo-tour-secondary");
+  if (step.secondaryLabel) {
+    secBtn.textContent = step.secondaryLabel;
+    secBtn.style.display = "inline-block";
+    secBtn.disabled = false;
+  } else {
+    secBtn.style.display = "none";
+  }
+
+  clearTourHighlights();
+  if (step.highlight) {
+    const target = document.querySelector(step.highlight);
+    if (target) {
+      target.classList.add("tour-highlight");
+    }
+  }
+  bar.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function startDemoTour(stepIdx = 0) {
+  if (stepIdx === 0) {
+    showScreen("screen-home");
+  }
+  renderTourStep(stepIdx);
+}
+
+function stopDemoTour({ restoreHome = false } = {}) {
+  state.tour.active = false;
+  state.tour.busy = false;
+  clearTourHighlights();
+  const bar = document.getElementById("demo-tour-bar");
+  if (bar) bar.style.display = "none";
+
+  // Restaurar GPS real por defecto al salir del tour guiado
+  const simCheck = document.getElementById("opt-simulate-gps");
+  if (simCheck) simCheck.checked = false;
+
+  if (restoreHome) {
+    showScreen("screen-home");
+  }
+}
+
+function bindTourEvents() {
+  const closeBtn = document.getElementById("demo-tour-close");
+  const nextBtn = document.getElementById("demo-tour-next");
+  const secBtn = document.getElementById("demo-tour-secondary");
+
+  if (closeBtn) {
+    closeBtn.onclick = () => stopDemoTour({ restoreHome: false });
+  }
+  if (nextBtn) {
+    nextBtn.onclick = async () => {
+      if (state.tour.busy) return;
+      const step = DEMO_TOUR_STEPS[state.tour.step];
+      if (!step || !step.onPrimary) return;
+      state.tour.busy = true;
+      nextBtn.disabled = true;
+      const prevLabel = nextBtn.textContent;
+      nextBtn.textContent = "⏳ Cargando...";
+      try {
+        await step.onPrimary();
+      } finally {
+        state.tour.busy = false;
+        if (state.tour.active && DEMO_TOUR_STEPS[state.tour.step] === step) {
+          nextBtn.textContent = prevLabel;
+          nextBtn.disabled = false;
+        }
+      }
+    };
+  }
+  if (secBtn) {
+    secBtn.onclick = async () => {
+      if (state.tour.busy) return;
+      const step = DEMO_TOUR_STEPS[state.tour.step];
+      if (!step || !step.onSecondary) return;
+      state.tour.busy = true;
+      secBtn.disabled = true;
+      try {
+        await step.onSecondary();
+      } finally {
+        state.tour.busy = false;
+        secBtn.disabled = false;
+      }
+    };
+  }
 }
 
 window.addEventListener("DOMContentLoaded", () => {
   bindAuthEvents();
   bindEvents();
+  bindTourEvents();
   restoreSessionOrShowLogin();
 });
