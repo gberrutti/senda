@@ -57,11 +57,33 @@ function authHeaders(extra = {}) {
   return h;
 }
 
+function resetAuthForm({ switchToLogin = true } = {}) {
+  const form = document.getElementById("auth-form");
+  if (form) form.reset();
+  ["auth-name", "auth-email", "auth-password"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.value = "";
+  });
+  setBanner("auth-feedback", null, "");
+  if (switchToLogin) {
+    state.authMode = "login";
+    const tabLogin = document.getElementById("tab-login");
+    const tabReg = document.getElementById("tab-register");
+    const regFields = document.getElementById("register-fields");
+    const submitBtn = document.getElementById("btn-auth-submit");
+    if (tabLogin) tabLogin.classList.add("active");
+    if (tabReg) tabReg.classList.remove("active");
+    if (regFields) regFields.style.display = "none";
+    if (submitBtn) submitBtn.textContent = "Ingresar";
+  }
+}
+
 function setAuthSession(token, user) {
   state.token = token;
   state.user = user;
   localStorage.setItem(AUTH_TOKEN_KEY, token);
   localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user));
+  resetAuthForm({ switchToLogin: true });
 
   const greeting = document.getElementById("user-greeting");
   if (greeting) {
@@ -87,6 +109,7 @@ function clearAuthSession() {
   state.user = null;
   localStorage.removeItem(AUTH_TOKEN_KEY);
   localStorage.removeItem(AUTH_USER_KEY);
+  resetAuthForm({ switchToLogin: true });
   showScreen("screen-auth");
 }
 
@@ -898,9 +921,12 @@ function bindAuthEvents() {
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
+        if (resp.status === 409) {
+          document.getElementById("auth-password").value = "";
+        }
         throw new Error(data.detail || "No pudimos iniciar sesión.");
       }
-      setBanner("auth-feedback", null, "");
+      resetAuthForm({ switchToLogin: true });
       setAuthSession(data.access_token, data.user);
     } catch (err) {
       setBanner("auth-feedback", "error", err.message || "Error de autenticación.");

@@ -15,6 +15,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth import (
@@ -27,7 +28,7 @@ from app.auth import (
     verify_password,
 )
 from app.config import get_settings
-from app.database import RunSessionORM, RunnerProfileORM, UserORM, get_db, init_db
+from app.database import DB_BACKEND, RunSessionORM, RunnerProfileORM, UserORM, get_db, init_db
 from app.schemas import (
     AuthLoginRequest,
     AuthRegisterRequest,
@@ -184,7 +185,10 @@ async def register_user(payload: AuthRegisterRequest, db: Session = Depends(get_
 
     existing = db.query(UserORM).filter(UserORM.email == email_norm).first()
     if existing:
-        raise HTTPException(status_code=409, detail="Ya existe una cuenta registrada con ese correo.")
+        raise HTTPException(
+            status_code=409,
+            detail="Ya existe una cuenta registrada con ese correo. Iniciá sesión con tu contraseña.",
+        )
 
     uid = generate_user_id()
     user = UserORM(
@@ -201,7 +205,14 @@ async def register_user(payload: AuthRegisterRequest, db: Session = Depends(get_
     )
     db.add(user)
     db.add(profile)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Ya existe una cuenta registrada con ese correo. Iniciá sesión con tu contraseña.",
+        )
 
     token = create_access_token(
         user_id=uid,
@@ -301,6 +312,7 @@ async def health_check():
         "status": "ok",
         "service": settings.app_name,
         "version": settings.app_version,
+        "db_backend": DB_BACKEND,
         "precompute_runs": routing_engine.precompute_runs,
         "last_precompute_ms": routing_engine.last_precompute_ms,
         "circuit_breaker": ai_prescriber.circuit_breaker.state,

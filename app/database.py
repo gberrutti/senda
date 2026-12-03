@@ -56,18 +56,31 @@ class RunSessionORM(Base):
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
-def _build_engine():
+def _resolve_database_url() -> tuple[str, str]:
+    """Resuelve la URL de base de datos soportando Vercel Neon/Supabase y SQLite local."""
     settings = get_settings()
-    db_url = settings.database_url.strip()
+    db_url = (
+        settings.database_url.strip()
+        or os.getenv("DATABASE_URL", "").strip()
+        or os.getenv("POSTGRES_URL", "").strip()
+        or os.getenv("POSTGRES_URL_NON_POOLING", "").strip()
+    )
     if not db_url:
-        # En Vercel/Lambda el filesystem raíz es read-only; /tmp siempre es escribible
+        # En Vercel/Lambda el filesystem raíz es read-only; /tmp siempre es escribible (pero efímero)
         is_readonly_env = bool(
             os.getenv("VERCEL")
             or os.getenv("VERCEL_ENV")
             or os.getenv("AWS_LAMBDA_FUNCTION_NAME")
             or not os.access(".", os.W_OK)
         )
-        db_url = "sqlite:////tmp/senda.db" if is_readonly_env else "sqlite:///./senda.db"
+        if is_readonly_env:
+            return "sqlite:////tmp/senda.db", "sqlite_ephemeral"
+        return "sqlite:///./senda.db", "sqlite_local"
+    return db_url, "postgresql" if db_url.startswith("postgres") else "custom"
+
+
+def _build_engine():
+    db_url, _ = _resolve_database_url()
 
     connect_args = {}
     if db_url.startswith("sqlite"):
@@ -80,17 +93,24 @@ def _build_engine():
             db_url = db_url.replace("postgresql://", "postgresql+pg8000://", 1)
         elif db_url.startswith("postgresql+psycopg://"):
             db_url = db_url.replace("postgresql+psycopg://", "postgresql+pg8000://", 1)
+        elif db_url.startswith("postgresql+psycopg2://"):
+            db_url = db_url.replace("postgresql+psycopg2://", "postgresql+pg8000://", 1)
         # pg8000 usa ssl_context en vez de query param ?sslmode=require
-        if "sslmode=" in db_url:
+        if "sslmode=" in db_url or "channel_binding=" in db_url or "neon.tech" in db_url or "supabase" in db_url:
             import ssl
             base_url, _, qs = db_url.partition("?")
-            clean_params = [p for p in qs.split("&") if p and not p.startswith("sslmode=") and not p.startswith("channel_binding=")]
+            clean_params = [
+                p
+                for p in qs.split("&")
+                if p and not p.startswith("sslmode=") and not p.startswith("channel_binding=")
+            ]
             db_url = base_url + ("?" + "&".join(clean_params) if clean_params else "")
             connect_args["ssl_context"] = ssl.create_default_context()
 
     return create_engine(db_url, connect_args=connect_args, pool_pre_ping=True)
 
 
+_, DB_BACKEND = _resolve_database_url()
 engine = _build_engine()
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
